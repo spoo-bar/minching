@@ -3,15 +3,16 @@ name: CI
 on:
   push:
     branches: ["**"]
-    tags: ["v*"]
   pull_request:
     branches: [main]
+  # Release runs this for a tag.
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 defaults:
@@ -52,99 +53,3 @@ jobs:
         with:
           name: screenshots
           path: screenshots
-
-  perf:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: windows-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked --release
-      - uses: actions/upload-artifact@v7
-        with:
-          name: minching
-          path: |
-            target/release/minching.exe
-            target/release/minching-perf.exe
-
-      - name: Build the baseline
-        run: |
-          # The last release, or else where this branch left main, or else the commit before:
-          # the first of them that has an app.
-          tag=$(git describe --tags --match 'v*' --abbrev=0 HEAD^ 2>/dev/null || true)
-          for name in $tag "$(git merge-base origin/main HEAD)" HEAD^; do
-            commit=$(git rev-parse "$name^{commit}")
-            if [ "$commit" != "$(git rev-parse HEAD)" ] && git cat-file -e "$commit:Cargo.toml" 2>/dev/null; then
-              printf 'Compared with %s\n\n' "$(git log -1 --format='%h%d %s' "$commit")" >> "$GITHUB_STEP_SUMMARY"
-              git worktree add --detach ../baseline "$commit"
-              cd ../baseline
-              cargo build --locked --release --bin minching
-              exit
-            fi
-          done
-          printf 'No baseline, because no earlier commit has an app to compare with.\n\n' >> "$GITHUB_STEP_SUMMARY"
-      - name: Measure
-        run: |
-          baseline=../baseline/target/release/minching.exe
-          args=()
-          if [ -f "$baseline" ]; then args=(--baseline "$baseline"); fi
-          target/release/minching-perf.exe "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
-
-  package:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: windows-latest
-    timeout-minutes: 30
-    env:
-      MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
-      MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
-      MSIX_PUBLISHER_NAME: ${{ vars.MSIX_PUBLISHER_NAME }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked --release --bin minching
-      - run: ./packaging/build.ps1
-        shell: pwsh
-      - run: ./packaging/test.ps1
-        shell: pwsh
-      - uses: actions/upload-artifact@v7
-        with:
-          name: packages
-          path: dist
-
-  release:
-    if: github.ref_type == 'tag'
-    needs: [lint, test, package]
-    runs-on: windows-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      TAG: ${{ github.ref_name }}
-      WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
-      CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
-    steps:
-      - uses: actions/checkout@v7
-      - name: Check that the tag names the version
-        run: grep -qx "version = \"${TAG#v}\"" Cargo.toml
-      - uses: actions/download-artifact@v8
-        with:
-          name: packages
-          path: dist
-      # winget and Chocolatey download the installer from here, so this comes first.
-      - name: Publish the installer
-        run: |
-          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --generate-notes
-          gh release upload "$TAG" dist/Minching-Setup.exe --clobber
-      - name: Submit to winget
-        if: env.WINGET_CREATE_GITHUB_TOKEN != ''
-        run: |
-          curl -fsSLo wingetcreate.exe https://aka.ms/wingetcreate/latest
-          ./wingetcreate.exe submit dist/winget
-      - name: Push to Chocolatey
-        if: env.CHOCOLATEY_API_KEY != ''
-        run: choco push "dist/minching.${TAG#v}.nupkg" --source https://push.chocolatey.org/ --api-key "$CHOCOLATEY_API_KEY"
