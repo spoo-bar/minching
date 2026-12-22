@@ -73,19 +73,20 @@ jobs:
 
       - name: Build the baseline
         run: |
-          # The last release, or else where this branch left main, or else the commit before.
-          name=$(git describe --tags --match 'v*' --abbrev=0 HEAD^ 2>/dev/null || git merge-base origin/main HEAD)
-          commit=$(git rev-parse "$name^{commit}")
-          if [ "$commit" = "$(git rev-parse HEAD)" ]; then commit=$(git rev-parse HEAD^); fi
-          label=$(git log -1 --format='%h%d %s' "$commit")
-          if git cat-file -e "$commit:Cargo.toml" 2>/dev/null; then
-            printf 'Compared with %s\n\n' "$label" >> "$GITHUB_STEP_SUMMARY"
-            git worktree add --detach ../baseline "$commit"
-            cd ../baseline
-            cargo build --locked --release --bin minching
-          else
-            printf 'No baseline, because %s has no app to compare with.\n\n' "$label" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          # The last release, or else where this branch left main, or else the commit before:
+          # the first of them that has an app.
+          tag=$(git describe --tags --match 'v*' --abbrev=0 HEAD^ 2>/dev/null || true)
+          for name in $tag "$(git merge-base origin/main HEAD)" HEAD^; do
+            commit=$(git rev-parse "$name^{commit}")
+            if [ "$commit" != "$(git rev-parse HEAD)" ] && git cat-file -e "$commit:Cargo.toml" 2>/dev/null; then
+              printf 'Compared with %s\n\n' "$(git log -1 --format='%h%d %s' "$commit")" >> "$GITHUB_STEP_SUMMARY"
+              git worktree add --detach ../baseline "$commit"
+              cd ../baseline
+              cargo build --locked --release --bin minching
+              exit
+            fi
+          done
+          printf 'No baseline, because no earlier commit has an app to compare with.\n\n' >> "$GITHUB_STEP_SUMMARY"
       - name: Measure
         run: |
           baseline=../baseline/target/release/minching.exe

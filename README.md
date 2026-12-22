@@ -43,7 +43,7 @@ The modules outside `src/win` also build and pass their tests on Linux.
 
 - **lint** checks the formatting and runs Clippy.
 - **test** runs all tests. One of them kills the save code while it types and checks the note afterwards. The app tests save screenshots, which you can download as `screenshots` from the run's page.
-- **perf** measures launch and typing speed and compares them with the last release. Before the first release it compares with the `main` commit that the branch started from. A build that is more than 10% slower fails, unless the difference could be noise. The results are on the run's summary page.
+- **perf** measures launch and typing speed and compares them with the last release. Before the first release it compares with the `main` commit that the branch started from, or with the previous commit if that one has no app. A build that is more than 10% slower fails, unless the difference could be noise. The results are on the run's summary page.
 
 ## Measure the 0.1 gate on your laptop
 
