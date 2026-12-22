@@ -66,8 +66,9 @@ unsafe impl<T> Send for Handover<T> {}
 
 /// The running app.
 pub struct Minching {
-    shell: Rc<Shell>,
+    // Dropped first, because the shell cleans up while its window is destroyed.
     _window: Window,
+    shell: Rc<Shell>,
     _instance: SingleInstance,
 }
 
@@ -114,8 +115,8 @@ impl Minching {
         let _ = target.set(Rc::downgrade(&shell));
         shell.show(|| device.join().map_or(Err(E_FAIL.into()), |device| device.0))?;
         Ok(Some(Self {
-            shell,
             _window: window,
+            shell,
             _instance: instance,
         }))
     }

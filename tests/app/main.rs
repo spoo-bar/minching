@@ -1,0 +1,286 @@
+//! Runs the real minching.exe and uses it like a person: with keys, the mouse and the screen.
+//!
+//! The tests share the desktop and its keyboard focus, so run them with `--test-threads=1`.
+
+#![cfg(windows)]
+
+mod screen;
+mod session;
+mod theme;
+
+use screen::{Area, Color, Shot, parse_color, saturation};
+use session::{Folders, PATIENCE, Session};
+use std::fs;
+use std::thread;
+use std::time::Duration;
+use theme::UserTheme;
+use windows::Win32::Foundation::RECT;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+
+const SECOND: Duration = Duration::from_secs(1);
+
+const PARAGRAPH: &str = "Morning pages. The rain stopped before seven, and the street smelled of \
+    wet stone. I want to keep this habit for a month before I judge it.";
+
+#[test]
+fn typing_is_saved_as_utf8_within_a_second() {
+    let folders = Folders::new();
+    let session = Session::launch(&folders);
+    let text = "Grüße aus Zürich 🎉\nund ein €";
+    session.type_text(text);
+    folders.expect_note(text, SECOND);
+
+    let files = fs::read_dir(folders.notes()).unwrap();
+    let names = Vec::from_iter(files.map(|file| file.unwrap().file_name()));
+    assert_eq!(names, ["Note.md"], "saving left other files behind");
+}
+
+#[test]
+fn a_note_without_text_creates_no_file() {
+    let folders = Folders::new();
+    let session = Session::launch(&folders);
+    session.press(&[VK_BACK]);
+    session.press(&[VK_LEFT]);
+    session.close();
+    let files = fs::read_dir(folders.notes()).map_or(0, |files| files.count());
+    assert_eq!(files, 0, "a file appeared although nothing was typed");
+}
+
+#[test]
+fn the_editing_keys_change_the_note() {
+    let folders = Folders::new();
+    let session = Session::launch(&folders);
+    session.type_text("one two three");
+    folders.expect_note("one two three", PATIENCE);
+    session.press(&[VK_CONTROL, VK_SHIFT, VK_LEFT]);
+    session.press(&[VK_CONTROL, VK_X]);
+    folders.expect_note("one two ", PATIENCE);
+    session.press(&[VK_HOME]);
+    session.press(&[VK_CONTROL, VK_V]);
+    folders.expect_note("threeone two ", PATIENCE);
+    session.press(&[VK_CONTROL, VK_Z]);
+    folders.expect_note("one two ", PATIENCE);
+    session.press(&[VK_CONTROL, VK_Z]);
+    folders.expect_note("one two three", PATIENCE);
+    session.press(&[VK_CONTROL, VK_Y]);
+    session.press(&[VK_CONTROL, VK_SHIFT, VK_Z]);
+    folders.expect_note("threeone two ", PATIENCE);
+    session.press(&[VK_CONTROL, VK_BACK]);
+    session.press(&[VK_DELETE]);
+    session.press(&[VK_CONTROL, VK_A]);
+    session.press(&[VK_CONTROL, VK_C]);
+    session.press(&[VK_CONTROL, VK_END]);
+    session.press(&[VK_RETURN]);
+    session.press(&[VK_CONTROL, VK_V]);
+    folders.expect_note("ne two \nne two ", PATIENCE);
+}
+
+#[test]
+fn a_double_click_selects_a_word() {
+    let folders = Folders::with_note("one two three");
+    let session = Session::launch(&folders);
+    let (left, top) = column(session.client_width());
+    // The middle of the second word.
+    session.double_click(left + 52.0, top + 15.0);
+    session.type_text("2");
+    folders.expect_note("one 2 three", PATIENCE);
+}
+
+#[test]
+fn the_next_launch_continues_the_note_in_the_same_place() {
+    let folders = Folders::new();
+    let session = Session::launch(&folders);
+    session.type_text("Monday");
+    let rect = RECT {
+        left: 90,
+        top: 70,
+        right: 90 + 720,
+        bottom: 70 + 540,
+    };
+    session.place(rect);
+    session.close();
+
+    let session = Session::launch(&folders);
+    assert_eq!(session.rect(), rect, "the window is not where it was");
+    session.type_text(", Tuesday");
+    folders.expect_note("Monday, Tuesday", PATIENCE);
+}
+
+#[test]
+fn a_new_windows_theme_applies_at_once() {
+    let folders = Folders::with_note(PARAGRAPH);
+    let session = Session::launch(&folders);
+    let theme = UserTheme::remember();
+    let was_light = session.latest("mode ") == "light";
+    for light in [!was_light, was_light] {
+        theme.switch(light);
+        let mode = session.expect_line("mode ");
+        assert_eq!(mode, if light { "light" } else { "dark" });
+        let shot = Shot::take(&session, if light { "light" } else { "dark" });
+        check_only_text(&session, &shot);
+    }
+}
+
+#[test]
+fn closing_saves_the_last_keys() {
+    let folders = Folders::with_note("Buy milk");
+    let session = Session::launch(&folders);
+    session.type_text(" and bread");
+    session.close();
+    folders.expect_note("Buy milk and bread", Duration::ZERO);
+}
+
+#[test]
+fn a_note_that_cannot_be_saved_keeps_its_window() {
+    let folders = Folders::new();
+    fs::write(folders.notes(), "a file where the folder should be").unwrap();
+    let session = Session::launch(&folders);
+    session.type_text("Important");
+    session.ask_to_close();
+    session.expect_dialog();
+    // The answer that Enter gives must be the safe one.
+    session.press(&[VK_RETURN]);
+
+    fs::remove_file(folders.notes()).unwrap();
+    folders.expect_note("Important", PATIENCE);
+    session.close();
+}
+
+#[test]
+fn an_idle_window_uses_no_processor_time() {
+    let folders = Folders::with_note(PARAGRAPH);
+    let session = Session::launch(&folders);
+    session.move_mouse(100.0, 200.0);
+    session.move_mouse(120.0, 220.0);
+    // The window buttons go away 2 seconds after the mouse stops.
+    thread::sleep(3 * SECOND);
+    session.wait_until_idle();
+
+    let before = session.cpu_time();
+    let lines = session.lines_during(3 * SECOND);
+    let used = session.cpu_time() - before;
+    assert!(lines.is_empty(), "Minching drew while idle: {lines:?}");
+    // Windows counts in steps of about 16 ms.
+    let most = Duration::from_millis(50);
+    assert!(used <= most, "Minching used {used:?} in 3 idle seconds");
+}
+
+#[test]
+fn the_window_shows_only_text() {
+    let folders = Folders::new();
+    let session = Session::launch(&folders);
+    let shot = Shot::take(&session, "first-launch");
+    check_only_text(&session, &shot);
+
+    session.type_text(PARAGRAPH);
+    folders.expect_note(PARAGRAPH, PATIENCE);
+    let shot = Shot::take(&session, "writing");
+    check_only_text(&session, &shot);
+    let page = page_color(&session);
+    let (width, height) = shot.size();
+    let buttons = Area {
+        left: width - 138.0,
+        top: 0.0,
+        right: width,
+        bottom: 44.0,
+    };
+    let footer = Area {
+        top: height - 44.0,
+        ..shot.whole()
+    };
+    for area in [&buttons, &footer] {
+        let ink = shot.pixels(area).find(|pixel| pixel.2 != page);
+        assert_eq!(ink, None, "something else than text shows while typing");
+    }
+
+    session.move_mouse(width / 2.0, height / 2.0);
+    session.move_mouse(width / 2.0 + 9.0, height / 2.0);
+    let shot = Shot::take(&session, "chrome");
+    for (name, area) in [("buttons", &buttons), ("word count", &footer)] {
+        let ink = shot.pixels(area).filter(|pixel| pixel.2 != page).count();
+        assert!(ink > 20, "moving the mouse did not show the {name}");
+    }
+
+    let (outer, frame) = (session.rect(), session.rect().right - session.rect().left);
+    let borders = frame - (width * session.scale()).round() as i32;
+    session.place(RECT {
+        right: outer.left + borders + (480.0 * session.scale()) as i32,
+        ..outer
+    });
+    let shot = Shot::take(&session, "narrow");
+    assert_eq!(shot.size().0.round(), 480.0);
+    check_only_text(&session, &shot);
+}
+
+#[test]
+fn a_large_note_opens_and_takes_text() {
+    let lines = (0..20_000).map(|line| format!("Line {line:05} of a note that is far too long.\n"));
+    let note = String::from_iter(lines);
+    let folders = Folders::with_note(&note);
+    let session = Session::launch(&folders);
+    session.type_text("The end");
+    folders.expect_note(&format!("{note}The end"), PATIENCE);
+    session.press(&[VK_CONTROL, VK_HOME]);
+    session.type_text("The start\n");
+    folders.expect_note(&format!("The start\n{note}The end"), PATIENCE);
+}
+
+/// The left and top of the text column in a window of this width, as the design has it.
+fn column(width: f32) -> (f32, f32) {
+    if width < 700.0 {
+        (32.0, 64.0)
+    } else {
+        ((width - 620.0) / 2.0, 104.0)
+    }
+}
+
+fn page_color(session: &Session) -> Color {
+    match session.latest("mode ").as_str() {
+        "dark" => [0x16, 0x20, 0x1F],
+        _ => [0xF3, 0xF5, 0xF4],
+    }
+}
+
+/// Text in its column on a plain page, with the caret as the only coloured thing.
+fn check_only_text(session: &Session, shot: &Shot) {
+    let page = page_color(session);
+    let caret = parse_color(&session.latest("caret "));
+    let (width, height) = shot.size();
+    let corner = Area {
+        left: width - 24.0,
+        top: height - 24.0,
+        right: width - 20.0,
+        bottom: height - 20.0,
+    };
+    let other = shot.pixels(&corner).find(|pixel| pixel.2 != page);
+    assert_eq!(other, None, "the page is not {page:?}");
+
+    let (left, top) = column(width);
+    let first_line = Area {
+        top,
+        bottom: top + 30.0,
+        ..shot.whole()
+    };
+    let ink = shot
+        .pixels(&first_line)
+        .filter(|pixel| ![page, caret].contains(&pixel.2))
+        .map(|(x, ..)| x)
+        .reduce(f32::min)
+        .expect("the first line is empty");
+    assert!(
+        (left..left + 4.0).contains(&ink),
+        "the text starts at {ink} instead of {left}"
+    );
+
+    // 2 by 24, less what rounding to whole pixels may take.
+    let least = 40.0 * session.scale() * session.scale();
+    let count = shot.count(&shot.whole(), caret);
+    assert!(
+        count as f32 >= least,
+        "only {count} pixels have the caret's colour {caret:?}"
+    );
+    let colorful = shot
+        .pixels(&shot.whole())
+        .find(|pixel| pixel.2 != caret && saturation(pixel.2) > 24);
+    assert_eq!(colorful, None, "something besides the caret has a colour");
+}
