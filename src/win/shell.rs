@@ -32,6 +32,7 @@ use windows::core::{BOOL, Result};
 use windows_canvas::{GpuDevice, Vector2};
 
 const TIMER_DRAG: usize = 2;
+const CLIENT: TRACKMOUSEEVENT_FLAGS = TRACKMOUSEEVENT_FLAGS(0);
 /// Windows changed its colours.
 const WM_COLORS: u32 = WM_APP + 1;
 
@@ -95,6 +96,8 @@ pub struct Shell {
     commands: RefCell<VecDeque<Command>>,
     /// The main loop is dispatching a message and will look at the queue afterwards.
     dispatching: Cell<bool>,
+    /// The area whose leave message is still to come.
+    tracked: Cell<Option<TRACKMOUSEEVENT_FLAGS>>,
     pressed: Cell<Option<Control>>,
     last_click: Cell<Option<Click>>,
     high_surrogate: Cell<Option<u16>>,
@@ -128,6 +131,7 @@ impl Shell {
             text_input: OnceCell::new(),
             commands: RefCell::default(),
             dispatching: Cell::new(false),
+            tracked: Cell::new(None),
             pressed: Cell::new(None),
             last_click: Cell::new(None),
             high_surrogate: Cell::new(None),
@@ -361,6 +365,7 @@ impl Shell {
 
     /// Draws one frame and shows it. Rebuilds the painter once if the graphics device is lost.
     pub fn render(&self) -> Result<()> {
+        let _ = unsafe { ValidateRect(Some(self.hwnd), None) };
         let Ok(mut painter) = self.painter.try_borrow_mut() else {
             return Ok(());
         };
@@ -385,8 +390,8 @@ impl Shell {
     }
 
     fn paint(&self) {
-        let _ = unsafe { ValidateRect(Some(self.hwnd), None) };
         if unsafe { IsIconic(self.hwnd) }.as_bool() {
+            let _ = unsafe { ValidateRect(Some(self.hwnd), None) };
             return;
         }
         // Whatever comes next, a resize or a key, draws again.
@@ -419,14 +424,27 @@ impl Shell {
         });
     }
 
-    fn track_leave(&self, flags: TRACKMOUSEEVENT_FLAGS) {
+    /// Asks for one message when the mouse leaves an area: the client area, or with
+    /// `TME_NONCLIENT` the frame.
+    fn track_leave(&self, area: TRACKMOUSEEVENT_FLAGS) {
+        if self.tracked.replace(Some(area)) == Some(area) {
+            return;
+        }
         let mut track = TRACKMOUSEEVENT {
             cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-            dwFlags: TME_LEAVE | flags,
+            dwFlags: TME_LEAVE | area,
             hwndTrack: self.hwnd,
             dwHoverTime: 0,
         };
         let _ = unsafe { TrackMouseEvent(&mut track) };
+    }
+
+    fn on_leave(&self, area: TRACKMOUSEEVENT_FLAGS) {
+        // The mouse may already be in the other area, and then that one decides.
+        if self.tracked.get() == Some(area) {
+            self.tracked.set(None);
+            self.with(|app| app.hover(None));
+        }
     }
 
     /// The window procedure. `None` leaves the message to Windows.
@@ -467,14 +485,8 @@ impl Shell {
             WM_LBUTTONUP => self.on_release(lparam),
             WM_CAPTURECHANGED => self.end_drag(),
             WM_MOUSEWHEEL => self.on_wheel(wparam),
-            WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
-                self.with(|app| {
-                    let on_link = app.hovered == Some(Control::FolderLink);
-                    if on_link == (message == WM_MOUSELEAVE) {
-                        app.hover(None);
-                    }
-                });
-            }
+            WM_MOUSELEAVE => self.on_leave(CLIENT),
+            WM_NCMOUSELEAVE => self.on_leave(TME_NONCLIENT),
             WM_NCMOUSEMOVE => {
                 self.track_leave(TME_NONCLIENT);
                 let button = frame::button_for(wparam);
@@ -572,11 +584,11 @@ impl Shell {
     }
 
     fn on_mouse_move(&self, lparam: LPARAM) {
-        self.track_leave(TRACKMOUSEEVENT_FLAGS(0));
+        self.track_leave(CLIENT);
         let mut screen = frame::point(lparam);
         let _ = unsafe { ClientToScreen(self.hwnd, &mut screen) };
         let at = frame::to_client_dips(self.hwnd, screen);
-        let dragging = self.with(|app| {
+        let dragged = self.with(|app| {
             if !app.mouse_moved(screen) {
                 return false;
             }
@@ -584,9 +596,8 @@ impl Shell {
             app.set_pointer();
             app.dragging()
         });
-        if dragging == Some(true) {
+        if dragged == Some(true) {
             self.queue(Command::Act(Action::DragTo(at)));
-            unsafe { SetTimer(Some(self.hwnd), TIMER_DRAG, 30, None) };
         }
     }
 
@@ -599,7 +610,11 @@ impl Shell {
             return;
         }
         let clicks = self.count_click(screen);
-        unsafe { SetCapture(self.hwnd) };
+        unsafe {
+            SetCapture(self.hwnd);
+            // Scrolls while the mouse rests outside the window. It stops with the drag.
+            SetTimer(Some(self.hwnd), TIMER_DRAG, 30, None);
+        }
         let extend = is_down(VK_SHIFT);
         self.queue(Command::Act(Action::Press { at, clicks, extend }));
     }
@@ -668,13 +683,10 @@ impl Shell {
         if timer == TIMER_CHROME {
             let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_CHROME) };
             self.with(|app| app.redraw());
-        } else if timer == TIMER_DRAG {
-            match self.with(App::drag_scroll) {
-                Some(Some(at)) => self.queue(Command::Act(Action::DragTo(at))),
-                _ => {
-                    let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_DRAG) };
-                }
-            }
+        } else if timer == TIMER_DRAG
+            && let Some(Some(at)) = self.with(App::drag_scroll)
+        {
+            self.queue(Command::Act(Action::DragTo(at)));
         }
     }
 
