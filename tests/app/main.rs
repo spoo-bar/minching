@@ -124,10 +124,10 @@ fn the_keys_move_through_styled_lines() {
 
 #[test]
 fn the_title_names_the_file_and_its_links_follow() {
-    let folders = Folders::new();
-    fs::create_dir(folders.notes()).unwrap();
-    fs::write(folders.notes().join("Plan.md"), "Buy [[shopping]]").unwrap();
-    fs::write(folders.note(), "# Shopping\nmilk").unwrap();
+    let folders = folder_with(&[
+        ("Plan.md", "Buy [[shopping]]"),
+        ("Note.md", "# Shopping\nmilk"),
+    ]);
     let session = Session::launch(&folders);
     session.press(&[VK_CONTROL, VK_HOME]);
     session.press(&[VK_END]);
@@ -257,12 +257,11 @@ fn a_deleted_note_is_in_the_recycle_bin() {
     open_search(&session, "delete");
     Shot::take(&session, "delete");
     session.press(&[VK_RETURN]);
+    session::expect_gone(&folders.notes().join("A.md"));
+    // Windows may drop keys that are pressed while it moves the file.
+    session.wait_until_idle();
     session.type_text("next ");
     folders.expect_file("B.md", "next b", PATIENCE);
-    assert!(
-        !folders.notes().join("A.md").exists(),
-        "the note is still there"
-    );
     let recycled = recycled(&folders.notes().join("A.md"));
     assert_eq!(recycled.as_deref(), Some("a new"));
 
