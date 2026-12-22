@@ -1,6 +1,8 @@
 //! What the app remembers between runs, as `key=value` lines in one small file.
 
-use std::io;
+use crate::store::replace_file;
+use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 /// A window rectangle in the workspace coordinates of `GetWindowPlacement`.
@@ -22,10 +24,113 @@ pub struct Settings {
 
 impl Settings {
     /// A missing or damaged file, or a damaged line, falls back to the default.
-    pub fn load(_path: &Path) -> Self {
-        todo!()
+    pub fn load(path: &Path) -> Self {
+        let mut settings = Self::default();
+        for line in fs::read_to_string(path).unwrap_or_default().lines() {
+            match line.split_once('=') {
+                Some(("notes_dir", dir)) if !dir.is_empty() => {
+                    settings.notes_dir = Some(dir.into());
+                }
+                Some(("placement", value)) => settings.placement = parse_placement(value),
+                _ => {}
+            }
+        }
+        settings
     }
-    pub fn save(&self, _path: &Path) -> io::Result<()> {
-        todo!()
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        replace_file(path, |file| {
+            if let Some(dir) = self.notes_dir.as_deref().and_then(Path::to_str) {
+                writeln!(file, "notes_dir={dir}")?;
+            }
+            if let Some(placement) = self.placement {
+                let Placement {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                    maximized,
+                } = placement;
+                writeln!(file, "placement={left},{top},{right},{bottom},{maximized}")?;
+            }
+            Ok(())
+        })
+    }
+}
+
+fn parse_placement(value: &str) -> Option<Placement> {
+    let fields: Vec<_> = value.split(',').collect();
+    let [left, top, right, bottom, maximized] = fields[..] else {
+        return None;
+    };
+    let placement = Placement {
+        left: left.parse().ok()?,
+        top: top.parse().ok()?,
+        right: right.parse().ok()?,
+        bottom: bottom.parse().ok()?,
+        maximized: maximized.parse().ok()?,
+    };
+    (placement.left < placement.right && placement.top < placement.bottom).then_some(placement)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    const PLACEMENT: Placement = Placement {
+        left: -1200,
+        top: 40,
+        right: 0,
+        bottom: 800,
+        maximized: true,
+    };
+
+    fn load(contents: impl AsRef<[u8]>) -> Settings {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.ini");
+        fs::write(&path, contents).unwrap();
+        Settings::load(&path)
+    }
+
+    #[test]
+    fn settings_survive_a_restart() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("Minching").join("settings.ini");
+        for settings in [
+            Settings {
+                notes_dir: Some(r"C:\Users\Jörg\a=b ".into()),
+                placement: Some(PLACEMENT),
+            },
+            Settings::default(),
+        ] {
+            settings.save(&path).unwrap();
+            assert_eq!(Settings::load(&path), settings);
+        }
+    }
+
+    #[test]
+    fn a_missing_or_damaged_file_means_defaults() {
+        let dir = tempdir().unwrap();
+        assert_eq!(
+            Settings::load(&dir.path().join("none.ini")),
+            Settings::default()
+        );
+        assert_eq!(load(b"notes_dir=\xff"), Settings::default());
+        assert_eq!(load("notes_dir=\nnonsense"), Settings::default());
+    }
+
+    #[test]
+    fn a_damaged_line_does_not_affect_the_others() {
+        for damaged in [
+            "1,2,3",
+            "a,2,3,4,true",
+            "1,2,3,4,5",
+            "9,2,3,4,true",
+            "1,2,3,4,true,6",
+        ] {
+            let settings = load(format!("placement={damaged}\r\nnotes_dir=D:\\Notes\r\n"));
+            assert_eq!(settings.placement, None, "{damaged}");
+            assert_eq!(settings.notes_dir, Some(r"D:\Notes".into()));
+        }
     }
 }

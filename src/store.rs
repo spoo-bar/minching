@@ -1,10 +1,14 @@
 //! Notes on disk: UTF-8 Markdown files that a crash never leaves half written.
 
 use ropey::Rope;
-use std::io;
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 pub const NOTE_NAME: &str = "Note.md";
+
+const BYTE_ORDER_MARK: &str = "\u{feff}";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LineEnding {
@@ -30,11 +34,275 @@ pub struct OpenNote {
 }
 
 /// Opens the note in `dir`. A note that does not exist yet opens empty and creates no file.
-pub fn open_note(_dir: &Path) -> OpenNote {
-    todo!()
+pub fn open_note(dir: &Path) -> OpenNote {
+    let mut path = dir.join(NOTE_NAME);
+    let mut skipped = None;
+    let mut number = 1;
+    loop {
+        if let Some(contents) = read_text(&path) {
+            let (text, format) = parse(&contents);
+            return OpenNote {
+                path,
+                text,
+                format,
+                skipped,
+            };
+        }
+        number += 1;
+        let next = dir.join(format!("Note {number}.md"));
+        skipped.get_or_insert(std::mem::replace(&mut path, next));
+    }
 }
 
 /// Replaces `path` in one step: after a crash or power cut it holds the old or the new text.
-pub fn save(_path: &Path, _text: &Rope, _format: FileFormat) -> io::Result<()> {
-    todo!()
+pub fn save(path: &Path, text: &Rope, format: FileFormat) -> io::Result<()> {
+    replace_file(path, |file| {
+        if format.byte_order_mark {
+            file.write_all(BYTE_ORDER_MARK.as_bytes())?;
+        }
+        for chunk in text.chunks() {
+            match format.line_ending {
+                LineEnding::Lf => file.write_all(chunk.as_bytes())?,
+                LineEnding::CrLf => {
+                    for piece in chunk.split_inclusive('\n') {
+                        match piece.strip_suffix('\n') {
+                            Some(line) => {
+                                file.write_all(line.as_bytes())?;
+                                file.write_all(b"\r\n")?;
+                            }
+                            None => file.write_all(piece.as_bytes())?,
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// `None` for a file that exists but is not readable text. A file that cannot even be seen counts
+/// as missing, so a folder without access does not make every name look taken.
+fn read_text(path: &Path) -> Option<String> {
+    match fs::read(path) {
+        Ok(bytes) => String::from_utf8(bytes).ok(),
+        Err(_) if path.symlink_metadata().is_err() => Some(String::new()),
+        Err(_) => None,
+    }
+}
+
+fn parse(contents: &str) -> (String, FileFormat) {
+    let text = contents.strip_prefix(BYTE_ORDER_MARK);
+    let byte_order_mark = text.is_some();
+    let text = text.unwrap_or(contents);
+    let crlf = text.matches("\r\n").count();
+    let lf = text.matches('\n').count() - crlf;
+    let format = FileFormat {
+        line_ending: if crlf > lf {
+            LineEnding::CrLf
+        } else {
+            LineEnding::Lf
+        },
+        byte_order_mark,
+    };
+    (text.replace("\r\n", "\n").replace('\r', "\n"), format)
+}
+
+/// Writes a file beside `path` and moves it into place once it is complete and on the disk. On
+/// failure `path` is untouched.
+pub(crate) fn replace_file(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
+) -> io::Result<()> {
+    // A link stays a link: its target is what gets replaced.
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    if let Some(dir) = target.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let mut name = OsString::from(".");
+    name.push(target.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+    name.push(".tmp");
+    let temp = target.with_file_name(name);
+
+    let result = write_to_disk(&temp, write).and_then(|()| move_over(&temp, &target));
+    if result.is_err() {
+        // The error that matters is the first one.
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+fn write_to_disk(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut file = BufWriter::new(File::create(path)?);
+    write(&mut file)?;
+    file.into_inner()?.sync_all()
+}
+
+/// Unlike `std::fs::rename`, this returns only once the move itself is on the disk.
+#[cfg(windows)]
+fn move_over(from: &Path, to: &Path) -> io::Result<()> {
+    use windows::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+    use windows::core::HSTRING;
+
+    let (from, to) = (HSTRING::from(from), HSTRING::from(to));
+    let flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+    // A virus scanner or the search indexer can hold the old file open for a moment.
+    for _ in 0..10 {
+        if unsafe { MoveFileExW(&from, &to, flags) }.is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Ok(unsafe { MoveFileExW(&from, &to, flags) }?)
+}
+
+#[cfg(not(windows))]
+fn move_over(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    const CRLF: FileFormat = FileFormat {
+        line_ending: LineEnding::CrLf,
+        byte_order_mark: false,
+    };
+
+    fn files(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_missing_note_opens_empty_and_creates_nothing() {
+        let root = tempdir().unwrap();
+        let dir = root.path().join("Notes");
+        let note = open_note(&dir);
+        assert_eq!(note.path, dir.join("Note.md"));
+        assert_eq!(note.text, "");
+        assert_eq!(note.format, FileFormat::default());
+        assert_eq!(note.skipped, None);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn saving_creates_the_folder_and_only_the_note() {
+        let root = tempdir().unwrap();
+        let dir = root.path().join("Documents").join("Notes");
+        let path = dir.join(NOTE_NAME);
+        save(
+            &path,
+            &Rope::from_str("küche 仮名\n"),
+            FileFormat::default(),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), "küche 仮名\n".as_bytes());
+        assert_eq!(files(&dir), ["Note.md"]);
+    }
+
+    #[test]
+    fn a_note_keeps_its_line_endings_and_byte_order_mark() {
+        for original in [
+            "a\nb\n",
+            "a\r\nb\r\n",
+            "\u{feff}a\r\nb",
+            "\u{feff}a\nb",
+            "\u{feff}",
+        ] {
+            let dir = tempdir().unwrap();
+            let path = dir.path().join(NOTE_NAME);
+            fs::write(&path, original).unwrap();
+            let note = open_note(dir.path());
+            assert!(!note.text.contains(['\r', '\u{feff}']));
+            save(&note.path, &Rope::from_str(&note.text), note.format).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn mixed_line_endings_follow_the_majority() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(NOTE_NAME);
+        fs::write(&path, "a\r\nb\r\nc\nd\re").unwrap();
+        let note = open_note(dir.path());
+        assert_eq!(note.text, "a\nb\nc\nd\ne");
+        assert_eq!(note.format, CRLF);
+        fs::write(&path, "a\r\nb\nc\n").unwrap();
+        assert_eq!(open_note(dir.path()).format, FileFormat::default());
+    }
+
+    #[test]
+    fn a_long_note_is_saved_whole() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(NOTE_NAME);
+        let line = "Eine Zeile mit Umlauten: äöü.\n";
+        save(&path, &Rope::from_str(&line.repeat(50_000)), CRLF).unwrap();
+        let expected = line.replace('\n', "\r\n").repeat(50_000);
+        assert!(fs::read_to_string(&path).unwrap() == expected);
+    }
+
+    #[test]
+    fn unreadable_files_are_left_alone_and_the_next_name_is_used() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("Note.md"), b"\xff\xfea\0").unwrap();
+        fs::create_dir(dir.path().join("Note 2.md")).unwrap();
+        let note = open_note(dir.path());
+        assert_eq!(note.path, dir.path().join("Note 3.md"));
+        assert_eq!(note.text, "");
+        assert_eq!(note.skipped, Some(dir.path().join("Note.md")));
+
+        fs::write(dir.path().join("Note 3.md"), "found").unwrap();
+        assert_eq!(open_note(dir.path()).text, "found");
+        assert_eq!(
+            fs::read(dir.path().join("Note.md")).unwrap(),
+            b"\xff\xfea\0"
+        );
+    }
+
+    #[test]
+    fn a_notes_folder_that_is_a_file_still_opens_an_empty_note() {
+        let dir = tempdir().unwrap();
+        let not_a_folder = dir.path().join("Notes");
+        fs::write(&not_a_folder, "a file").unwrap();
+        let note = open_note(&not_a_folder);
+        assert_eq!(note.text, "");
+        assert!(save(&note.path, &Rope::from_str("x"), note.format).is_err());
+        assert_eq!(fs::read_to_string(&not_a_folder).unwrap(), "a file");
+    }
+
+    #[test]
+    fn a_failed_save_keeps_what_was_there_and_cleans_up() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(NOTE_NAME);
+        // A folder with something in it cannot be replaced by a file.
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("old"), "old").unwrap();
+        assert!(save(&path, &Rope::from_str("new"), FileFormat::default()).is_err());
+        assert_eq!(fs::read_to_string(path.join("old")).unwrap(), "old");
+        assert_eq!(files(dir.path()), ["Note.md"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_through_a_link_updates_its_target() {
+        let dir = tempdir().unwrap();
+        let target = dir.path().join("elsewhere.md");
+        let link = dir.path().join(NOTE_NAME);
+        fs::write(&target, "old").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        save(&link, &Rope::from_str("new"), FileFormat::default()).unwrap();
+        assert!(link.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+    }
 }
