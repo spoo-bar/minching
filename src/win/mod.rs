@@ -1,6 +1,7 @@
 mod app;
 mod frame;
 mod paint;
+mod paragraph;
 mod shell;
 mod system;
 mod tsf;

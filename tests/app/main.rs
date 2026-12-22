@@ -87,6 +87,98 @@ fn a_double_click_selects_a_word() {
 }
 
 #[test]
+fn a_click_ticks_a_checkbox_and_leaves_the_caret_alone() {
+    let folders = Folders::with_note("# List\n- [ ] milk\n- [ ] eggs");
+    let session = Session::launch(&folders);
+    let (left, top) = column(session.client_width());
+    let second_box = top + (38.0 + 14.0) + (30.0 + 6.0) + 15.0;
+    session.click(left + 9.0, second_box);
+    folders.expect_note("# List\n- [ ] milk\n- [x] eggs", PATIENCE);
+    session.type_text("!");
+    folders.expect_note("# List\n- [ ] milk\n- [x] eggs!", PATIENCE);
+    session.click(left + 2.0, second_box + 6.0);
+    folders.expect_note("# List\n- [ ] milk\n- [ ] eggs!", PATIENCE);
+}
+
+#[test]
+fn the_keys_move_through_styled_lines() {
+    let folders = Folders::with_note("# Title\n\n- [ ] milk\ntea");
+    let session = Session::launch(&folders);
+    session.press(&[VK_HOME]);
+    for _ in 0..3 {
+        session.press(&[VK_UP]);
+    }
+    session.type_text("A ");
+    folders.expect_note("# A Title\n\n- [ ] milk\ntea", PATIENCE);
+    session.press(&[VK_HOME]);
+    session.type_text("#");
+    folders.expect_note("## A Title\n\n- [ ] milk\ntea", PATIENCE);
+    session.press(&[VK_DOWN]);
+    session.press(&[VK_DOWN]);
+    session.press(&[VK_END]);
+    session.press(&[VK_CONTROL, VK_LEFT]);
+    session.press(&[VK_BACK]);
+    folders.expect_note("## A Title\n\nmilk\ntea", PATIENCE);
+}
+
+#[test]
+fn markdown_is_styled() {
+    let note = "# Title\nmmmmmmmm\n**mmmmmmmm**\n- [x] mmmm\n- [ ] mmmm\n- [x] \n";
+    let folders = Folders::with_note(note);
+    let session = Session::launch(&folders);
+    let shot = Shot::take(&session, "styled");
+    let (left, top) = column(shot.size().0);
+    let (text, hint) = match session.latest("mode ").as_str() {
+        "dark" => ([0xD6, 0xDE, 0xDB], [0x8B, 0x98, 0x96]),
+        _ => ([0x1C, 0x26, 0x25], [0x5C, 0x67, 0x65]),
+    };
+    let row = |from: f32, height: f32| Area {
+        left,
+        top: top + from,
+        right: left + 620.0,
+        bottom: top + from + height,
+    };
+    let margin = |area: Area| Area {
+        left: left - 40.0,
+        right: left - 4.0,
+        ..area
+    };
+    let title = row(0.0, 38.0);
+    let plain = row(52.0, 30.0);
+    let bold = row(82.0, 30.0);
+    let done = row(112.0, 30.0);
+    let open = row(148.0, 30.0);
+
+    assert!(shot.count(&title, text) > 0, "the title is missing");
+    assert_eq!(
+        shot.count(&title, hint),
+        0,
+        "the title's mark is in the column"
+    );
+    let mark = shot.count(&margin(title), hint);
+    assert!(mark > 0, "the title's mark does not hang in the margin");
+    let (thin, thick) = (shot.count(&plain, text), shot.count(&bold, text));
+    assert!(
+        thick as f32 > thin as f32 * 1.2,
+        "bold text has {thick} full pixels and plain text {thin}"
+    );
+    assert!(shot.count(&bold, hint) > 0, "the ** are not dimmed");
+    assert_eq!(shot.count(&done, text), 0, "a finished task is not dimmed");
+    assert!(shot.count(&open, text) > 0, "an open task is dimmed");
+    let filled = |row: &Area| {
+        let inner = Area {
+            left: left + 3.0,
+            top: row.top + 9.0,
+            right: left + 15.0,
+            bottom: row.top + 21.0,
+        };
+        shot.count(&inner, hint)
+    };
+    assert_eq!(filled(&open), 0, "an open checkbox is not empty");
+    assert!(filled(&done) > 50, "a ticked checkbox is not filled");
+}
+
+#[test]
 fn the_next_launch_continues_the_note_in_the_same_place() {
     let folders = Folders::new();
     let session = Session::launch(&folders);

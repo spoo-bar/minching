@@ -24,6 +24,8 @@ windows = { version = "0.101", features = [
     "Foundation",
     "UI_ViewManagement",
     "Win32_Foundation",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Gdi",
