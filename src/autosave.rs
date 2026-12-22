@@ -20,7 +20,6 @@ pub enum SaveStatus {
 }
 
 pub struct Autosaver {
-    /// `None` only while dropping, which is how the thread learns to finish.
     messages: Option<Sender<Message>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -71,7 +70,6 @@ impl Autosaver {
 
     fn send(&self, message: Message) {
         if let Some(messages) = &self.messages {
-            // This fails only if the thread is gone, and then `flush` reports it.
             let _ = messages.send(message);
         }
     }
@@ -113,7 +111,6 @@ fn run(inbox: &Receiver<Message>, save: impl Fn(&Rope) -> io::Result<()>) {
             }
         };
         match message {
-            // Whoever asked may have stopped waiting.
             Ok(Message::Flush(reply)) => drop(reply.send(result)),
             Err(RecvTimeoutError::Disconnected) => return,
             _ => {}
@@ -128,7 +125,6 @@ mod tests {
     use std::path::Path;
     use tempfile::{TempDir, tempdir};
 
-    /// Longer than any wait here should take, even on a busy build machine.
     const PATIENCE: Duration = Duration::from_secs(10);
 
     fn start(path: &Path) -> (Autosaver, Receiver<SaveStatus>) {

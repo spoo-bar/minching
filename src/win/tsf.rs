@@ -29,12 +29,10 @@ use windows::core::{
     implement,
 };
 
-/// The store has one view of the note, the window.
 const VIEW: u32 = 1;
 const READ: u32 = TS_LF_READ.0;
 const READ_WRITE: u32 = TS_LF_READWRITE.0;
 
-/// The app's connection to TSF.
 pub struct TextInput {
     pub thread_manager: ITfThreadMgr,
     pub client_id: u32,
@@ -178,7 +176,6 @@ fn units_from(text: &Rope, start: usize) -> impl Iterator<Item = u16> {
         .skip(start - text.char_to_utf16_cu(first))
 }
 
-/// The note as TSF sees it.
 #[implement(ITextStoreACP, ITfContextOwnerCompositionSink, Agile = false)]
 pub struct TextStore {
     shell: Weak<Shell>,

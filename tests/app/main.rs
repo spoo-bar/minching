@@ -1,5 +1,3 @@
-//! Runs the real minching.exe and uses it like a person: with keys, the mouse and the screen.
-//!
 //! The tests share the desktop and its keyboard focus, so run them with `--test-threads=1`.
 
 #![cfg(windows)]
@@ -81,7 +79,6 @@ fn a_double_click_selects_a_word() {
     let folders = Folders::with_note("one two three");
     let session = Session::launch(&folders);
     let (left, top) = column(session.client_width());
-    // The middle of the second word.
     session.double_click(left + 52.0, top + 15.0);
     session.type_text("2");
     folders.expect_note("one 2 three", PATIENCE);
@@ -169,7 +166,6 @@ fn an_idle_window_uses_no_processor_time() {
     let session = Session::launch(&folders);
     session.move_mouse(100.0, 200.0);
     session.move_mouse(120.0, 220.0);
-    // The window buttons go away 2 seconds after the mouse stops.
     thread::sleep(3 * SECOND);
     session.wait_until_idle();
 
@@ -239,7 +235,6 @@ fn a_large_note_opens_and_takes_text() {
     folders.expect_note(&format!("The start\n{note}The end"), PATIENCE);
 }
 
-/// The left and top of the text column in a window of this width, as the design has it.
 fn column(width: f32) -> (f32, f32) {
     if width < 700.0 {
         (32.0, 64.0)
@@ -255,7 +250,6 @@ fn page_color(session: &Session) -> Color {
     }
 }
 
-/// Text in its column on a plain page, with the caret as the only coloured thing.
 fn check_only_text(session: &Session, shot: &Shot) {
     let page = page_color(session);
     let caret = parse_color(&session.latest("caret "));
@@ -286,7 +280,6 @@ fn check_only_text(session: &Session, shot: &Shot) {
         "the text starts at {ink} instead of {left}"
     );
 
-    // 2 by 24, less what rounding to whole pixels may take.
     let least = 40.0 * session.scale() * session.scale();
     let count = shot.count(&shot.inside(), caret);
     assert!(

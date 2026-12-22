@@ -1,5 +1,3 @@
-//! The app's state: the note, what is on the screen, and what each action does to them.
-
 use super::frame;
 use super::view::{Caret, Fonts, Hit, LINE_HEIGHT, View};
 use crate::autosave::{Autosaver, SaveStatus};
@@ -21,10 +19,8 @@ use windows_text::TextLayout;
 pub const FOLDER_LINK: &str = "Choose another folder";
 
 pub const TIMER_CHROME: usize = 1;
-/// A save finished. The status waits in `App::save_status`.
 pub const WM_SAVED: u32 = WM_APP;
 
-/// Everything the mouse can press besides the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
     Minimize,
@@ -49,7 +45,6 @@ pub enum Motion {
     End,
 }
 
-/// Something the user does to the text or the selection.
 #[derive(Clone, Debug)]
 pub enum Action {
     Insert(String, EditKind),
@@ -76,7 +71,6 @@ pub struct TextEdit {
     pub change: Change,
 }
 
-/// What the text services have to hear about once nothing is borrowed.
 #[derive(Default)]
 pub struct Events {
     pub edits: Vec<TextEdit>,
@@ -84,7 +78,6 @@ pub struct Events {
     pub layout: bool,
 }
 
-/// A selection being dragged grows by the unit that the first click selected.
 struct Drag {
     clicks: u32,
     origin: Range<usize>,
@@ -92,7 +85,6 @@ struct Drag {
 }
 
 struct Note {
-    /// The folder as the hint shows it.
     folder: String,
     /// There is a file, or text that will become one within the second.
     exists: bool,
@@ -103,7 +95,6 @@ pub struct App {
     hwnd: HWND,
     doc: Document,
     upstream: bool,
-    /// The horizontal position that Up and Down return to after shorter lines.
     goal_x: Option<f32>,
     view: View,
     pub chrome: Chrome,
@@ -115,9 +106,7 @@ pub struct App {
     /// Where the mouse really is, because Windows also sends moves that are none.
     mouse: POINT,
     pointer_hidden: bool,
-    /// The text a text service is still composing.
     composing: Option<Range<usize>>,
-    /// Edits by a text service collect in one undo step.
     group_open: bool,
     note: Note,
     saver: Autosaver,
@@ -262,7 +251,6 @@ impl App {
         let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
     }
 
-    /// Changes the text and everything that depends on it.
     fn change(&mut self, edit: impl FnOnce(&mut Document) -> Option<Change>) -> Option<TextEdit> {
         let before = self.doc.text().clone();
         let change = edit(&mut self.doc)?;
@@ -288,7 +276,6 @@ impl App {
         })
     }
 
-    /// Follows up on a new selection or text.
     fn caret_moved(&mut self, upstream: bool) {
         self.upstream = upstream;
         self.goal_x = None;
@@ -381,7 +368,6 @@ impl App {
         self.show_caret();
     }
 
-    /// Where `motion` leads from the caret.
     fn target(&mut self, motion: Motion) -> Caret {
         let caret = self.caret();
         let doc = &self.doc;
@@ -411,7 +397,6 @@ impl App {
         self.view.caret_below(&self.doc, caret, by, x)
     }
 
-    /// The word or paragraph that a double or triple click selects at `caret`.
     fn unit(&self, caret: Caret, clicks: u32) -> Range<usize> {
         match clicks {
             2 => self.doc.word_at(caret.at),
@@ -525,7 +510,6 @@ impl App {
         self.redraw();
     }
 
-    /// A text service gave its lock back.
     pub fn text_service_done(&mut self, composing: Option<Range<usize>>) {
         if self.composing.is_none() {
             self.close_group();
@@ -556,7 +540,6 @@ impl App {
         self.schedule_chrome();
     }
 
-    /// Sleeps until the chrome has something new to show, or for good.
     pub fn schedule_chrome(&self) {
         let now = Instant::now();
         unsafe {
@@ -614,7 +597,6 @@ impl App {
         unsafe { SetCursor(cursor) };
     }
 
-    /// The area that takes clicks on the folder link, tall enough to hit easily.
     pub fn on_folder_link(&self, point: Vector2) -> bool {
         let label = self.view.footer_label(FOLDER_LINK);
         let area = Rect {
@@ -660,7 +642,6 @@ impl App {
         self.go_to_end();
     }
 
-    /// A note opens where writing goes on.
     pub fn go_to_end(&mut self) {
         let end = Caret {
             at: self.text().len_chars(),
@@ -705,7 +686,6 @@ impl Note {
     }
 }
 
-/// `HWND` for another thread, which only posts messages to it.
 #[derive(Clone, Copy)]
 pub struct Postbox(pub HWND);
 // SAFETY: a window handle is a number that any thread may post to.

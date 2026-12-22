@@ -15,9 +15,7 @@ minching-perf [--app PATH] [--baseline PATH] [--runs N] [--cold]
   --runs N         launches of each program (default: 20)
   --cold           measure one single launch, for use right after a restart";
 
-/// Typed in every launch: words, spaces and a newline.
 const TYPED: &str = "the quick brown\nfox jumps";
-/// The PRD's hard limit, in milliseconds. The targets are stricter and only reported.
 const HARD_LIMIT: f64 = 1000.0;
 
 struct Options {
@@ -27,7 +25,6 @@ struct Options {
     cold: bool,
 }
 
-/// What one launch of the app showed.
 struct Run {
     first_frame: Latency,
     keys: Vec<Latency>,
@@ -149,7 +146,6 @@ fn measure_warm(options: &Options) -> Result<bool> {
     Ok(within_limit.into_iter().all(|passed| passed) && within_baseline)
 }
 
-/// Fills Windows' file cache, and checks that what is about to be measured really happens.
 fn warm_up(app: &Path, scratch: &Scratch) -> Result<()> {
     let session = Session::launch(app, scratch)?;
     session.wait_until_ready()?;

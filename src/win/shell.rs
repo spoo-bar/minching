@@ -1,5 +1,3 @@
-//! The window procedure and the main loop's work.
-//!
 //! Window messages change small things at once and queue everything that touches the text as a
 //! [`Command`]. The main loop runs the commands when no message, text service or borrow is
 //! active. That gives edits, dialogs and notifications a place where nothing can re-enter.
@@ -33,7 +31,6 @@ use windows_canvas::{GpuDevice, Vector2};
 
 const TIMER_DRAG: usize = 2;
 const CLIENT: TRACKMOUSEEVENT_FLAGS = TRACKMOUSEEVENT_FLAGS(0);
-/// Windows changed its colours.
 const WM_COLORS: u32 = WM_APP + 1;
 
 pub enum Command {
@@ -43,12 +40,10 @@ pub enum Command {
     Paste,
     ChooseFolder,
     ComeForward,
-    /// Starts what the first frame does not need.
     FinishStart,
     Close,
 }
 
-/// Where the note and the settings live.
 pub struct Places {
     pub settings_file: PathBuf,
     pub settings: Settings,
@@ -66,7 +61,6 @@ impl Places {
             .clone()
     }
 
-    /// Opens the note, and names its folder the way the hint shows it.
     fn open_note(&self) -> (OpenNote, String) {
         let folder = self.notes_dir();
         let name = if folder == self.default_notes_dir {
@@ -78,7 +72,6 @@ impl Places {
     }
 }
 
-/// The click before this one, to recognise double and triple clicks.
 #[derive(Clone, Copy)]
 struct Click {
     time: i32,
@@ -86,7 +79,6 @@ struct Click {
     count: u32,
 }
 
-/// What the window and the text services share. Owned by the thread of the window.
 pub struct Shell {
     hwnd: HWND,
     app: RefCell<App>,
@@ -176,7 +168,6 @@ impl Shell {
         }
     }
 
-    /// Handles one message from the queue, then everything it caused.
     pub fn dispatch(self: &Rc<Self>, message: &MSG) {
         self.dispatching.set(true);
         let taken = self
@@ -304,7 +295,6 @@ impl Shell {
         let placement = frame::placement(self.hwnd);
         if placement != places.settings.placement {
             places.settings.placement = placement;
-            // Losing the window position is not worth a message on the way out.
             let _ = places.settings.save(&places.settings_file);
         }
     }
@@ -612,7 +602,6 @@ impl Shell {
         let clicks = self.count_click(screen);
         unsafe {
             SetCapture(self.hwnd);
-            // Scrolls while the mouse rests outside the window. It stops with the drag.
             SetTimer(Some(self.hwnd), TIMER_DRAG, 30, None);
         }
         let extend = is_down(VK_SHIFT);
@@ -670,7 +659,6 @@ impl Shell {
         };
         self.with(|app| {
             let notch = if lines == u32::MAX {
-                // WHEEL_PAGESCROLL: one page for each notch.
                 app.view().page()
             } else {
                 lines as f32 * LINE_HEIGHT
@@ -707,7 +695,6 @@ fn is_down(key: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(key.0.into()) < 0 }
 }
 
-/// The command for a key that is not text.
 fn key_command(key: WPARAM) -> Option<Command> {
     // Ctrl with Alt is AltGr, which types characters.
     if is_down(VK_MENU) {

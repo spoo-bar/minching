@@ -1,5 +1,3 @@
-//! What the app remembers between runs, as `key=value` lines in one small file.
-
 use crate::store::replace_file;
 use std::fs;
 use std::io::{self, Write};

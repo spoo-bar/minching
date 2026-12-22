@@ -79,12 +79,10 @@ pub struct Caret {
     pub upstream: bool,
 }
 
-/// The character nearest to a point.
 pub struct Hit {
     pub chars: Range<usize>,
     /// The point lies on the character, not only near it.
     pub inside: bool,
-    /// The caret position nearest to the point.
     pub caret: Caret,
 }
 
@@ -144,7 +142,6 @@ impl View {
     fn top(&self) -> f32 {
         if self.narrow() { 64.0 } else { 104.0 }
     }
-    /// The width of the text column.
     fn column(&self) -> f32 {
         if self.narrow() {
             (self.size.x - 2.0 * 32.0).max(1.0)
@@ -155,7 +152,6 @@ impl View {
     fn left(&self) -> f32 {
         self.snap((self.size.x - self.column()) / 2.0)
     }
-    /// The column from its top, for the hints of an empty note.
     pub fn text_area(&self) -> Rect {
         Rect::from_xywh(self.left(), self.top(), self.column(), self.size.y)
     }
@@ -264,7 +260,6 @@ impl View {
         self.hit_spot(doc, spot, point.x - self.left())
     }
 
-    /// The horizontal position that Up and Down try to keep.
     pub fn caret_x(&mut self, doc: &Document, caret: Caret) -> f32 {
         self.locate(doc, caret).1
     }
@@ -277,7 +272,6 @@ impl View {
         self.hit_spot(doc, spot, x).caret
     }
 
-    /// The start or end of the visual line that holds `caret`.
     pub fn line_edge(&mut self, doc: &Document, caret: Caret, end: bool) -> Caret {
         let (mut spot, _) = self.locate(doc, caret);
         spot.y += LINE_HEIGHT / 2.0;
@@ -296,7 +290,6 @@ impl View {
         self.scroll_to(doc, scroll);
     }
 
-    /// The last line can go up to the middle of the window, no further.
     fn scroll_to(&mut self, doc: &Document, scroll: Spot) {
         let line = doc.text().len_lines() - 1;
         let y = self.paragraph(doc, line).height - LINE_HEIGHT;
@@ -350,7 +343,6 @@ impl View {
         visible
     }
 
-    /// Calls `draw` with each visible paragraph and its top left.
     pub fn draw_text(&mut self, doc: &Document, mut draw: impl FnMut(Vector2, &TextLayout)) {
         let x = self.left();
         let visible = self.visible(doc);
@@ -409,7 +401,6 @@ impl View {
         (rect.bottom > 0.0 && rect.top < self.size.y).then_some(rect)
     }
 
-    /// The box of a one-line label at the left of the footer.
     pub fn footer_label(&self, label: &str) -> Rect {
         let room = (self.size.x - 2.0 * 28.0).max(1.0);
         let layout = TextLayout::new(label, &self.fonts.footer, room, 20.0);

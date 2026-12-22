@@ -1,4 +1,3 @@
-/// A build this much slower than the baseline blocks the release.
 const ALLOWED_RATIO: f64 = 1.10;
 
 pub fn median(values: &[f64]) -> f64 {
@@ -58,7 +57,6 @@ fn sorted(values: &[f64]) -> Vec<f64> {
     sorted
 }
 
-/// xorshift64. A fixed seed gives the same verdict for the same measurements.
 struct Random(u64);
 
 impl Random {
@@ -84,7 +82,6 @@ mod tests {
     const TRIALS: usize = 100;
     const LAUNCHES: usize = 20;
 
-    /// Launch times around `centre`: `noise` is their spread, and one in ten hits a slow moment.
     fn launches(random: &mut Random, centre: f64, noise: f64) -> Vec<f64> {
         let mut unit = || random.next() as f64 / u64::MAX as f64;
         (0..LAUNCHES)
@@ -96,7 +93,6 @@ mod tests {
             .collect()
     }
 
-    /// How many of `TRIALS` comparisons fail a build that is `ratio` as slow as the baseline.
     fn failures(ratio: f64, noise: f64) -> usize {
         let mut random = Random(42);
         (0..TRIALS)

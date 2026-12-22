@@ -21,7 +21,6 @@ use windows_canvas::{Rect, Vector2};
 use crate::settings::Placement;
 
 pub const BUTTON: Vector2 = Vector2 { x: 46.0, y: 44.0 };
-/// From left to right.
 pub const BUTTONS: [Control; 3] = [Control::Minimize, Control::Maximize, Control::Close];
 const DRAG_STRIP: f32 = 32.0;
 const FIRST_SIZE: (f32, f32) = (1200.0, 760.0);
@@ -106,7 +105,6 @@ pub fn calc_size(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
     }
 }
 
-/// Answers `WM_NCHITTEST`.
 pub fn hit_test(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> isize {
     let standard = unsafe { DefWindowProcW(hwnd, WM_NCHITTEST, wparam, lparam) }.0;
     if standard != HTCLIENT as isize {
@@ -141,7 +139,6 @@ pub fn button_for(hit: WPARAM) -> Option<Control> {
     }
 }
 
-/// Answers `WM_GETMINMAXINFO`.
 pub fn limit_size(hwnd: HWND, lparam: LPARAM) {
     let scale = scale(hwnd);
     let info = lparam.0 as *mut MINMAXINFO;

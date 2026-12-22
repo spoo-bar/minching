@@ -1,6 +1,3 @@
-//! Plays a text service, such as the emoji panel or a Japanese keyboard. It edits the note of a
-//! real Minching window through the real Text Services Framework of Windows.
-
 #![cfg(windows)]
 
 use minching::win::{Minching, Options};
@@ -32,7 +29,6 @@ fn the_emoji_panel_inserts_at_the_caret() {
         unsafe { place.InsertTextAtSelection(cookie, flags, &text) }.map(drop)
     });
     assert_eq!(editor.text(), "Well done 🎉");
-    // The caret must follow the emoji, or this would land in front of it.
     editor.type_text("!");
     assert_eq!(editor.text(), "Well done 🎉!");
 }
@@ -106,7 +102,6 @@ fn a_text_service_finds_the_caret_on_the_screen() {
     editor.type_text("moving on");
     let after = editor.caret_on_screen();
 
-    // The design puts the first line 104 below the top, in a centred column of 620.
     let left = origin.x + ((client.right as f32 - 620.0 * scale) / 2.0) as i32;
     let top = origin.y + (104.0 * scale) as i32;
     let line = top..=top + (30.0 * scale) as i32;
@@ -128,13 +123,11 @@ fn a_text_service_finds_the_caret_on_the_screen() {
 
 struct Editor {
     app: Minching,
-    /// Windows ended the composition because the app asked for it.
     terminated: Rc<Cell<bool>>,
     _folder: TempDir,
 }
 
 impl Editor {
-    /// Opens a window with this note and the caret at its end.
     fn open(text: &str) -> Self {
         let folder = tempfile::tempdir().unwrap();
         fs::write(folder.path().join("Note.md"), text).unwrap();
@@ -159,7 +152,6 @@ impl Editor {
         editor
     }
 
-    /// Handles messages until none is waiting.
     fn run_main_loop(&self) {
         let deadline = Instant::now() + PATIENCE;
         let mut message = MSG::default();
@@ -198,7 +190,6 @@ impl Editor {
         self.app.text_input().unwrap().context.clone()
     }
 
-    /// Runs `work` as a text service that was given write access, then the main loop.
     fn edit<R: 'static>(&self, work: impl FnOnce(u32) -> Result<R> + 'static) -> R {
         let done = Rc::new(RefCell::new(None));
         let result = Rc::clone(&done);
@@ -221,7 +212,6 @@ impl Editor {
         result.expect("the edit failed")
     }
 
-    /// Starts a composition at the caret and replaces its text with each of `steps` in turn.
     fn compose(&self, steps: &[&str]) -> ITfComposition {
         let before = self.text();
         let context = self.context();

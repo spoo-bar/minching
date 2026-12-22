@@ -1,5 +1,3 @@
-//! Small services from Windows: colours, folders, clipboard, dialogs, single instance and trace.
-
 use crate::theme::{AccentShades, Mode, Rgb};
 use std::ffi::OsString;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -172,7 +170,6 @@ pub fn paste_text(owner: HWND) -> Option<String> {
     }
 }
 
-/// Lets one window per state folder exist. A second start brings the first one forward.
 pub struct SingleInstance {
     name: HSTRING,
     _mutex: HANDLE,
@@ -213,13 +210,11 @@ impl SingleInstance {
     }
 }
 
-/// Timing lines for the tests and the perf tool, written only with `--trace`.
 pub struct Trace;
 
 impl Trace {
     pub fn line(&self, text: std::fmt::Arguments) {
         let mut out = std::io::stdout().lock();
-        // The reader may be gone. The app must not care.
         let _ = writeln!(out, "{text}");
         let _ = out.flush();
     }

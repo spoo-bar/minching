@@ -52,7 +52,6 @@ pub struct Document {
     undo: Vec<Step>,
     redo: Vec<Step>,
     run: Run,
-    /// The text and selection from before the open group.
     group: Option<(Rope, Selection)>,
 }
 
@@ -64,7 +63,6 @@ struct Step {
     after: Selection,
 }
 
-/// What the last edit was, if the next one may still join its step.
 enum Run {
     Ended,
     Typing { ends_in_space: bool },
@@ -296,7 +294,6 @@ struct Segment {
     chars: Range<usize>,
 }
 
-/// Splits a line at Unicode word boundaries. A run of punctuation is one segment.
 fn segments(line: &str) -> Vec<Segment> {
     let mut segments: Vec<Segment> = Vec::new();
     let mut start = 0;
@@ -323,7 +320,6 @@ fn segments(line: &str) -> Vec<Segment> {
     segments
 }
 
-/// The smallest change that turns `old` into `new`.
 fn difference(old: &Rope, new: &Rope) -> Change {
     let start = old.byte_to_char(shared_prefix(old.chunks(), new.chunks()));
     let start_byte = old.char_to_byte(start);
@@ -346,8 +342,6 @@ fn difference(old: &Rope, new: &Rope) -> Change {
     }
 }
 
-/// How many bytes two texts share from their start. Comparing whole chunks takes well under a
-/// millisecond for a 1 MB note.
 fn shared_prefix<'a>(
     mut a: impl Iterator<Item = &'a str>,
     mut b: impl Iterator<Item = &'a str>,
@@ -592,7 +586,6 @@ mod tests {
 
     #[test]
     fn undo_reports_whole_chars_when_only_some_bytes_differ() {
-        // é is C3 A9, è is C3 A8 and © is C2 A9, so each pair shares a byte.
         for (old, new) in [("xéy", "xèy"), ("xéy", "x©y"), ("aaa", "aa")] {
             let mut document = Document::new(old);
             document.replace(0..3, new, EditKind::Discrete);

@@ -1,5 +1,3 @@
-//! Notes on disk: UTF-8 Markdown files that a crash never leaves half written.
-
 use ropey::Rope;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -285,7 +283,6 @@ mod tests {
     fn a_failed_save_keeps_what_was_there_and_cleans_up() {
         let dir = tempdir().unwrap();
         let path = dir.path().join(NOTE_NAME);
-        // A folder with something in it cannot be replaced by a file.
         fs::create_dir(&path).unwrap();
         fs::write(path.join("old"), "old").unwrap();
         assert!(save(&path, &Rope::from_str("new"), FileFormat::default()).is_err());

@@ -1,5 +1,3 @@
-//! Switches Windows between light and dark, and back when the test ends.
-
 use windows::Win32::Foundation::{ERROR_SUCCESS, LPARAM, WPARAM};
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_DWORD, RegDeleteKeyValueW, RegGetValueW,
@@ -13,7 +11,6 @@ use windows::core::{PCWSTR, w};
 const KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
 const VALUE: PCWSTR = w!("AppsUseLightTheme");
 
-/// Holds the user's own choice, `None` if there is none yet, and restores it.
 pub struct UserTheme(Option<u32>);
 
 impl UserTheme {
@@ -47,7 +44,6 @@ impl Drop for UserTheme {
     }
 }
 
-/// Does what the Settings app does: stores the choice, then tells every window.
 fn set(light: Option<u32>) {
     unsafe {
         let result = match light {

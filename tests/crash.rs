@@ -1,5 +1,3 @@
-//! F2 and F3: kill the app's save path while it types, then look at what is on the disk.
-
 use minching::autosave::{Autosaver, SaveStatus};
 use minching::store::{self, FileFormat, NOTE_NAME};
 use ropey::Rope;
@@ -100,7 +98,6 @@ fn type_and_kill(dir: &Path, first: u64, kill_after: Duration) -> Vec<Typed> {
     reader.join().unwrap()
 }
 
-/// The child: types as fast as it can and says what it typed before handing it over.
 fn type_until_killed(dir: &Path) -> ! {
     let first: u64 = env::var(FIRST_VERSION).unwrap().parse().unwrap();
     let saver = Autosaver::start(dir.join(NOTE_NAME), FileFormat::default(), |status| {

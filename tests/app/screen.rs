@@ -1,5 +1,3 @@
-//! What the user sees of the window: its pixels, and colours to look for in them.
-
 use super::session::Session;
 use std::path::Path;
 use std::{env, fs};
@@ -10,7 +8,6 @@ use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
 pub type Color = [u8; 3];
 
-/// The client area as it was on the screen.
 pub struct Shot {
     width: usize,
     height: usize,
@@ -155,7 +152,6 @@ fn screen_pixels(origin: POINT, width: i32, height: i32) -> Vec<Color> {
         .collect()
 }
 
-/// How far a colour is from grey. The design's own colours stay below 16.
 pub fn saturation(color: Color) -> u8 {
     color.iter().max().unwrap() - color.iter().min().unwrap()
 }

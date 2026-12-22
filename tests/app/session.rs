@@ -1,5 +1,3 @@
-//! One running minching.exe and the keys, mouse moves and waits that a test needs for it.
-
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::fs;
@@ -19,19 +17,15 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// How long anything may take before a test gives up on it.
 pub const PATIENCE: Duration = Duration::from_secs(10);
-/// The app counts as idle after this long without a trace line.
 const QUIET: Duration = Duration::from_millis(300);
 
-/// Folders of our own, so that a test never touches the user's notes.
 pub struct Folders(TempDir);
 
 impl Folders {
     pub fn new() -> Self {
         Self(tempfile::tempdir().expect("no folder for the test"))
     }
-    /// Folders that already hold a note.
     pub fn with_note(text: &str) -> Self {
         let folders = Self::new();
         fs::create_dir(folders.notes()).unwrap();
@@ -48,7 +42,6 @@ impl Folders {
         self.notes().join("Note.md")
     }
 
-    /// Waits until the note is exactly `expected`.
     pub fn expect_note(&self, expected: &str, within: Duration) {
         let deadline = Instant::now() + within;
         loop {
@@ -71,7 +64,6 @@ impl Folders {
     }
 }
 
-/// Keeps failure messages about a large note readable.
 fn shorten(text: &str) -> String {
     if text.chars().count() <= 400 {
         return text.into();
@@ -92,7 +84,6 @@ pub fn command(folders: &Folders) -> Command {
 pub struct Session {
     app: Child,
     lines: Receiver<String>,
-    /// Every trace line so far, for the failure messages too.
     seen: RefCell<Vec<String>>,
     pub window: HWND,
 }
@@ -157,7 +148,6 @@ impl Session {
         Ok(line)
     }
 
-    /// The latest value of a line that the app has already written, such as `mode`.
     pub fn latest(&self, prefix: &str) -> String {
         let seen = self.seen.borrow();
         let line = seen.iter().rev().find_map(|line| line.strip_prefix(prefix));
@@ -165,7 +155,6 @@ impl Session {
             .into()
     }
 
-    /// Waits until the app draws nothing any more.
     pub fn wait_until_idle(&self) {
         let deadline = Instant::now() + PATIENCE;
         while Instant::now() < deadline {
@@ -178,13 +167,11 @@ impl Session {
         panic!("Minching was still drawing after {PATIENCE:?}, so it is never idle");
     }
 
-    /// The trace lines that arrive in the next `time`.
     pub fn lines_during(&self, time: Duration) -> Vec<String> {
         thread::sleep(time);
         self.lines.try_iter().collect()
     }
 
-    /// The processor time the app has used so far.
     pub fn cpu_time(&self) -> Duration {
         use std::os::windows::io::AsRawHandle;
         let process = HANDLE(self.app.as_raw_handle());
@@ -224,7 +211,6 @@ impl Session {
         }
     }
 
-    /// Sends input as if from the real keyboard and mouse, to the window or a dialog of the app.
     fn send(&self, inputs: &[INPUT]) {
         let mut process = 0;
         unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut process)) };
@@ -254,7 +240,6 @@ impl Session {
         }
     }
 
-    /// Presses keys together, such as Ctrl and C.
     pub fn press(&self, keys: &[VIRTUAL_KEY]) {
         let input = |&code: &VIRTUAL_KEY, up: KEYBD_EVENT_FLAGS| {
             let scan = unsafe { MapVirtualKeyW(code.0.into(), MAPVK_VK_TO_VSC) } as u16;
@@ -332,7 +317,6 @@ impl Session {
         self.press(&[VK_MENU, VK_F4]);
     }
 
-    /// Waits until the app asks something in a dialog.
     pub fn expect_dialog(&self) {
         let deadline = Instant::now() + PATIENCE;
         loop {
@@ -349,7 +333,6 @@ impl Session {
         }
     }
 
-    /// Closes the window and waits for the app to end.
     pub fn close(mut self) {
         self.ask_to_close();
         let deadline = Instant::now() + PATIENCE;

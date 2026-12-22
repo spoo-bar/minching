@@ -1,5 +1,3 @@
-//! Draws the window with Direct2D.
-
 use super::app::{App, Control, FOLDER_LINK};
 use super::frame::{self, BUTTONS};
 use super::view::LINE_HEIGHT;
@@ -124,7 +122,6 @@ impl Canvas<'_> {
             let fill = if app.hovered == Some(button) {
                 palette.selection
             } else {
-                // Keeps the button readable over scrolled text.
                 palette.page
             };
             self.session.fill_rect(&rect, self.paint(fill, opacity));
@@ -136,7 +133,6 @@ impl Canvas<'_> {
         let view = app.view();
         let x = view.snap(rect.left + (rect.width() - 10.0) / 2.0);
         let y = view.snap(rect.top + (rect.height() - 10.0) / 2.0);
-        // One line of whole physical pixels, at least one.
         let stroke = view.snap(1.0).max(1.0 / view.scale());
         let line = |(x0, y0): (f32, f32), (x1, y1): (f32, f32)| {
             let from = Vector2 {
@@ -169,7 +165,6 @@ impl Canvas<'_> {
         }
     }
 
-    /// A notice stays visible. The word count and the folder link fade with the chrome.
     fn footer(&self, app: &mut App, opacity: f32) {
         let palette = app.palette;
         let offers_folder = app.offers_folder();

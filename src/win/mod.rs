@@ -1,5 +1,3 @@
-//! The Windows app: one window with one note.
-
 mod app;
 mod frame;
 mod paint;
@@ -26,7 +24,6 @@ use windows_window::Window;
 
 use crate::settings::Settings;
 
-/// The command line.
 #[derive(Default)]
 pub struct Options {
     pub state_dir: Option<PathBuf>,
@@ -58,7 +55,6 @@ pub fn run() {
     }
 }
 
-/// Moves a value to another thread once.
 struct Handover<T>(T);
 // SAFETY: used only for a new GpuDevice. Direct3D devices are free-threaded, and Direct2D's
 // single-threaded objects may change threads as long as only one uses them at a time.

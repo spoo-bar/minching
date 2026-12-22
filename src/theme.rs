@@ -1,5 +1,3 @@
-//! Colours from the "Build values" frame, and the caret shade that stays visible on them.
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
@@ -44,13 +42,11 @@ impl Palette {
     }
 }
 
-/// The WCAG contrast ratio, from 1.0 to 21.0.
 pub fn contrast(a: Rgb, b: Rgb) -> f64 {
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-/// WCAG relative luminance.
 fn luminance(Rgb(red, green, blue): Rgb) -> f64 {
     let linear = |channel: u8| {
         let channel = f64::from(channel) / 255.0;

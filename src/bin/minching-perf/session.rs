@@ -1,5 +1,3 @@
-//! One running minching.exe: starting it, sending it input, and waiting for its trace lines.
-
 use std::error::Error;
 use std::ffi::c_void;
 use std::fs;
@@ -24,7 +22,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const PATIENCE: Duration = Duration::from_secs(10);
-/// The app counts as idle after this long without a frame. It is also the pause between keys.
 const IDLE: Duration = Duration::from_millis(40);
 
 const NOTE: &str = "Einkauf\n\nMilch, Brot und Käse. Danach die Bücher zur Bibliothek bringen.\n";
@@ -38,7 +35,6 @@ pub struct Latency {
     pub composed: f64,
 }
 
-/// Folders of our own, so that measuring never touches the user's notes.
 pub struct Scratch(PathBuf);
 
 impl Scratch {
@@ -55,7 +51,6 @@ impl Scratch {
     fn note(&self) -> PathBuf {
         self.notes().join("Note.md")
     }
-    /// Gives every launch the same start: one short note and no settings.
     fn reset(&self) -> Result<()> {
         if self.0.exists() {
             fs::remove_dir_all(&self.0)?;

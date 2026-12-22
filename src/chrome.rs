@@ -1,6 +1,3 @@
-//! When the window buttons and hints are visible: on mouse movement, for two seconds, never
-//! while typing.
-
 use std::time::{Duration, Instant};
 
 pub const VISIBLE_FOR: Duration = Duration::from_secs(2);
@@ -11,16 +8,13 @@ const FRAME: Duration = Duration::from_millis(16);
 pub struct Chrome {
     fade: Duration,
     pinned: bool,
-    /// `None` when hidden by typing or never shown.
     showing: Option<Showing>,
 }
 
 #[derive(Clone, Copy)]
 struct Showing {
-    /// The fade in starts at `since` from the opacity `from`.
     since: Instant,
     from: f32,
-    /// The fade out starts here, unless the chrome is pinned.
     until: Instant,
 }
 
@@ -36,11 +30,9 @@ impl Chrome {
     pub fn mouse_moved(&mut self, now: Instant) {
         self.show(now, now + VISIBLE_FOR);
     }
-    /// Hides at once, so that only the text is visible while typing.
     pub fn typed(&mut self) {
         self.showing = None;
     }
-    /// Keeps it visible while the pointer rests on a button or before the first note exists.
     pub fn set_pinned(&mut self, pinned: bool, now: Instant) {
         if pinned && !self.pinned {
             self.show(now, now);
@@ -98,7 +90,6 @@ impl Chrome {
     fn stays(&self, showing: Showing, now: Instant) -> bool {
         self.pinned || now < showing.until
     }
-    /// How much of a fade that began at `start` is done at `now`, from 0.0 to 1.0.
     fn progress(&self, start: Instant, now: Instant) -> f32 {
         let elapsed = now.saturating_duration_since(start);
         if elapsed >= self.fade {
