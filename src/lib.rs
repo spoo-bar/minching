@@ -1,6 +1,7 @@
 pub mod autosave;
 pub mod chrome;
 pub mod document;
+pub mod library;
 pub mod markdown;
 pub mod settings;
 pub mod store;

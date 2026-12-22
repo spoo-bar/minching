@@ -14,6 +14,7 @@ const NARROWEST: f32 = 60.0;
 
 const UNLIMITED: f32 = 1e6;
 
+#[derive(Clone)]
 pub struct Face {
     pub format: TextFormat,
     pub size: f32,
@@ -106,6 +107,23 @@ impl Paragraph {
             caret_height: (face.size * 4.0 / 3.0).round(),
             text_height,
             height: text_height + below,
+        }
+    }
+
+    /// Without any Markdown.
+    pub fn plain(text: &str, face: &Face, column: f32) -> Self {
+        let body = TextLayout::new(text, &face.format, column, f32::MAX);
+        let height = body.metrics().height.max(face.line_height);
+        Self {
+            marker: None,
+            body,
+            body_start: 0,
+            body_x: 0.0,
+            dimmed: Vec::new(),
+            line_height: face.line_height,
+            caret_height: (face.size * 4.0 / 3.0).round(),
+            text_height: height,
+            height,
         }
     }
 
