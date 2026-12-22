@@ -1,6 +1,6 @@
-//! What each line of a note looks like. Every range is in bytes of the line.
+//! What each line of a note looks like, and a note's title and links. Every range is in bytes.
 //!
-//! A line is judged on its own, so an edit never changes how another line looks.
+//! The look of a line depends on that line alone, so an edit never changes another line.
 
 use std::ops::Range;
 
@@ -50,6 +50,112 @@ impl Line {
     }
 }
 
+/// The first heading, without its symbols. Headings in code blocks do not count.
+pub fn title<L: AsRef<str>>(lines: impl IntoIterator<Item = L>) -> Option<String> {
+    let mut code = CodeBlocks::default();
+    lines.into_iter().find_map(|line| {
+        let line = line.as_ref().trim_end_matches(['\r', '\n']);
+        if code.contain(line) {
+            return None;
+        }
+        let parsed = Line::parse(line);
+        if !matches!(parsed.block, Block::Heading(_)) {
+            return None;
+        }
+        let mut title = String::new();
+        let mut at = parsed.body;
+        for (range, style) in parsed.spans {
+            if style == Style::Symbol {
+                title += &line[at..range.start];
+                at = range.end;
+            }
+        }
+        title += &line[at..];
+        let title = title.trim();
+        (!title.is_empty()).then(|| title.to_owned())
+    })
+}
+
+/// Titles match as a whole, ignoring capitals.
+pub fn same_title(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// The titles between `[[` and `]]`, outside of code.
+pub fn links(text: &str) -> Vec<Range<usize>> {
+    let mut code = CodeBlocks::default();
+    let mut links = Vec::new();
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        if !code.contain(line) {
+            let in_line = links_in_line(line);
+            links.extend(in_line.map(|range| start + range.start..start + range.end));
+        }
+        start += line.len();
+    }
+    links
+}
+
+fn links_in_line(line: &str) -> impl Iterator<Item = Range<usize>> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while let Some(char) = line[at..].chars().next() {
+            at = match char {
+                '\\' => after_escape(line, at),
+                '`' => after_code(line, at),
+                '[' if line[at..].starts_with("[[") => {
+                    let start = at + 2;
+                    let Some(length) = line[start..].find("]]") else {
+                        at = line.len();
+                        return None;
+                    };
+                    let title = &line[start..start + length];
+                    // In [[a [[b]] only b is a title.
+                    if title.contains('[') {
+                        at += 1;
+                        continue;
+                    }
+                    at = start + length + 2;
+                    if title.trim().is_empty() {
+                        continue;
+                    }
+                    return Some(start..start + length);
+                }
+                _ => at + char.len_utf8(),
+            };
+        }
+        None
+    })
+}
+
+/// Follows the code blocks between ``` or ~~~ from the first line of a note on.
+#[derive(Default)]
+struct CodeBlocks {
+    open: Option<(char, usize)>,
+}
+
+impl CodeBlocks {
+    /// Whether the next line belongs to a code block. The lines around the code do too.
+    fn contain(&mut self, line: &str) -> bool {
+        let line = line.trim();
+        let symbol = if line.starts_with('~') { '~' } else { '`' };
+        let length = run(line, 0, symbol);
+        match self.open {
+            Some((open, least)) => {
+                if symbol == open && length >= least && length == line.len() {
+                    self.open = None;
+                }
+                true
+            }
+            None if length >= 3 && !line[length..].contains('`') => {
+                self.open = Some((symbol, length));
+                true
+            }
+            None => false,
+        }
+    }
+}
+
 fn block(line: &str) -> (Block, usize) {
     let bytes = line.as_bytes();
     let hashes = bytes.iter().take_while(|&&byte| byte == b'#').count();
@@ -86,10 +192,7 @@ fn bold(line: &str, body: usize) -> Vec<(Range<usize>, Style)> {
     let mut at = body;
     while let Some(char) = line[at..].chars().next() {
         at = match char {
-            '\\' => {
-                let escaped = line[at + 1..].chars().next();
-                at + 1 + escaped.map_or(0, char::len_utf8)
-            }
+            '\\' => after_escape(line, at),
             '`' => after_code(line, at),
             '*' | '_' => {
                 let mark = if char == '*' { "**" } else { "__" };
@@ -124,10 +227,7 @@ fn closing(line: &str, open: usize, mark: &str) -> Option<usize> {
     let mut at = start;
     while let Some(char) = line[at..].chars().next() {
         at = match char {
-            '\\' => {
-                let escaped = line[at + 1..].chars().next();
-                at + 1 + escaped.map_or(0, char::len_utf8)
-            }
+            '\\' => after_escape(line, at),
             '`' => after_code(line, at),
             _ if char == symbol => {
                 let end = at + run(line, at, symbol);
@@ -145,6 +245,11 @@ fn closing(line: &str, open: usize, mark: &str) -> Option<usize> {
         };
     }
     None
+}
+
+fn after_escape(line: &str, at: usize) -> usize {
+    let escaped = line[at + 1..].chars().next();
+    at + 1 + escaped.map_or(0, char::len_utf8)
 }
 
 fn run(line: &str, at: usize, symbol: char) -> usize {
@@ -249,6 +354,34 @@ mod tests {
         let symbols = Line::parse("**b**").spans;
         assert_eq!(symbols[0], (0..2, Style::Symbol));
         assert_eq!(symbols[2], (3..5, Style::Symbol));
+    }
+
+    #[test]
+    fn the_title_is_the_first_heading() {
+        let title = |text: &str| title(text.lines());
+        assert_eq!(
+            title("a\n#\n# \n## **Two** __b__ \n# One"),
+            Some("Two b".into())
+        );
+        assert_eq!(title("```sh\n# no\n```\n# yes\r"), Some("yes".into()));
+        assert_eq!(title("~~~\n```\n# no\n~~~\n# yes"), Some("yes".into()));
+        assert_eq!(title("```\n# never closed"), None);
+        assert_eq!(title("#tag\ntext"), None);
+    }
+
+    #[test]
+    fn links_are_found_outside_of_code() {
+        let found = |text: &str| -> Vec<String> {
+            let ranges = links(text).into_iter();
+            ranges.map(|range| text[range].to_owned()).collect()
+        };
+        assert_eq!(found("ü [[A b]] and [[C]]\r\n[[D]]"), ["A b", "C", "D"]);
+        assert_eq!(found("[[a [[b]] [x] [[]] [[ ]] [[c"), ["b"]);
+        assert_eq!(
+            found("`[[a]]` \\[[b]] [[c]]\n```\n[[d]]\n```\n[[e]]"),
+            ["c", "e"]
+        );
+        assert!(same_title(" Küche", "KÜCHE "));
     }
 
     #[test]

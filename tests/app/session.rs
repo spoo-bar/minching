@@ -43,9 +43,14 @@ impl Folders {
     }
 
     pub fn expect_note(&self, expected: &str, within: Duration) {
+        self.expect_file("Note.md", expected, within);
+    }
+
+    pub fn expect_file(&self, name: &str, expected: &str, within: Duration) {
+        let path = self.notes().join(name);
         let deadline = Instant::now() + within;
         loop {
-            let saved = fs::read(self.note());
+            let saved = fs::read(&path);
             if saved
                 .as_ref()
                 .is_ok_and(|bytes| bytes == expected.as_bytes())
@@ -55,7 +60,7 @@ impl Folders {
             if Instant::now() > deadline {
                 let saved = saved.map(|bytes| shorten(&String::from_utf8_lossy(&bytes)));
                 panic!(
-                    "after {within:?} the note is {saved:?} instead of {:?}",
+                    "after {within:?} {name} is {saved:?} instead of {:?}",
                     shorten(expected)
                 );
             }

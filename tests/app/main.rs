@@ -118,7 +118,44 @@ fn the_keys_move_through_styled_lines() {
     session.press(&[VK_END]);
     session.press(&[VK_CONTROL, VK_LEFT]);
     session.press(&[VK_BACK]);
-    folders.expect_note("## A Title\n\nmilk\ntea", PATIENCE);
+    folders.expect_file("A Title.md", "## A Title\n\nmilk\ntea", PATIENCE);
+}
+
+#[test]
+fn the_title_names_the_file_and_its_links_follow() {
+    let folders = Folders::new();
+    fs::create_dir(folders.notes()).unwrap();
+    fs::write(folders.notes().join("Plan.md"), "Buy [[shopping]]").unwrap();
+    fs::write(folders.note(), "# Shopping\nmilk").unwrap();
+    let session = Session::launch(&folders);
+    session.press(&[VK_CONTROL, VK_HOME]);
+    session.press(&[VK_END]);
+    session.type_text(" list");
+    folders.expect_note("# Shopping list\nmilk", PATIENCE);
+    session.press(&[VK_DOWN]);
+    folders.expect_file("Shopping list.md", "# Shopping list\nmilk", PATIENCE);
+    folders.expect_file("Plan.md", "Buy [[Shopping list]]", PATIENCE);
+    assert!(!folders.note().exists(), "the old file is still there");
+    session.close();
+
+    // Plan.md changed later, and still this is the note that opens.
+    let session = Session::launch(&folders);
+    session.type_text("!");
+    folders.expect_file("Shopping list.md", "# Shopping list\nmilk!", PATIENCE);
+}
+
+#[test]
+fn closing_names_the_file_too() {
+    let folders = Folders::new();
+    let session = Session::launch(&folders);
+    session.type_text("# Todo: today");
+    session.close();
+    folders.expect_file("Todo today.md", "# Todo: today", Duration::ZERO);
+    let session = Session::launch(&folders);
+    session.type_text("!");
+    folders.expect_file("Todo today.md", "# Todo: today!", PATIENCE);
+    session.close();
+    folders.expect_file("Todo today!.md", "# Todo: today!", Duration::ZERO);
 }
 
 #[test]

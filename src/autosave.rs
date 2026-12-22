@@ -5,9 +5,14 @@
 //! another program changes the file, the thread offers the new text to the window. The window
 //! takes it only if it holds no newer text of its own. Otherwise that text is about to be saved,
 //! and the save keeps both.
+//!
+//! The file is named after the note's title once the window says that an edit is finished. While
+//! a title is being typed, every letter would otherwise rename the file.
 
+use crate::markdown;
 use crate::store::{self, Contents, FileFormat, OpenNote, Version};
 use ropey::Rope;
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::io;
 use std::path::PathBuf;
@@ -30,6 +35,8 @@ pub enum FileEvent {
     /// Another program had changed the file before this save. Its version is now in this copy.
     KeptBoth(PathBuf),
     Changed(Offer),
+    /// The file is now called after the note's title.
+    Renamed(PathBuf),
 }
 
 /// What another program saved, for [`Autosaver::accept`].
@@ -49,6 +56,7 @@ pub struct Autosaver {
 enum Message {
     Changed(Rope),
     Flush(Sender<io::Result<()>>),
+    Finished,
     Look,
     Accepted {
         format: FileFormat,
@@ -70,6 +78,11 @@ impl Autosaver {
             path: note.path.clone(),
             format: note.format,
             version: note.version,
+            title: note
+                .version
+                .map(|_| store::title(&note.path, note.text.lines())),
+            unnamed: None,
+            links: LinkUpdates::default(),
             report,
         };
         Self {
@@ -82,6 +95,10 @@ impl Autosaver {
     pub fn changed(&self, text: Rope) {
         self.sent.set(self.sent.get() + 1);
         self.send(Message::Changed(text));
+    }
+    /// Names the file after the title once the latest text is saved.
+    pub fn finished(&self) {
+        self.send(Message::Finished);
     }
     /// Asks the thread to check whether another program changed the file.
     pub fn look(&self) {
@@ -102,7 +119,7 @@ impl Autosaver {
         self.send(Message::Accepted { format, version });
         Some(text)
     }
-    /// Saves anything outstanding now and waits for the result.
+    /// Saves anything outstanding now, names the file, and waits for the result of the save.
     pub fn flush(&self) -> io::Result<()> {
         let (reply, result) = mpsc::channel();
         self.send(Message::Flush(reply));
@@ -132,6 +149,11 @@ struct NoteFile<R> {
     format: FileFormat,
     /// What the window's text is based on. `None` until there is a file.
     version: Option<Version>,
+    /// What the links in other notes call this one. `None` for a new note.
+    title: Option<String>,
+    /// The window's latest text, if the file is not yet named after it.
+    unnamed: Option<Rope>,
+    links: LinkUpdates,
     report: R,
 }
 
@@ -159,6 +181,34 @@ impl<R: Fn(FileEvent)> NoteFile<R> {
         }
     }
 
+    /// A file that cannot be renamed now is renamed after the next edit.
+    fn name(&mut self) {
+        let Some(text) = &self.unnamed else { return };
+        if self.version.is_none() {
+            return;
+        }
+        if let Some(title) = markdown::title(text.lines().map(Cow::<str>::from)) {
+            let Ok(path) = store::rename(&self.path, &title) else {
+                return;
+            };
+            if path != self.path {
+                self.path.clone_from(&path);
+                (self.report)(FileEvent::Renamed(path));
+            }
+        }
+        let title = store::title(&self.path, text.lines().map(Cow::<str>::from));
+        if let Some(old) = self.title.replace(title.clone())
+            && !markdown::same_title(&title, &old)
+        {
+            self.links.update(LinkUpdate {
+                renamed: self.path.clone(),
+                old,
+                new: title,
+            });
+        }
+        self.unnamed = None;
+    }
+
     fn look(&self, received: u64) -> io::Result<()> {
         // A deleted note stays in the window, and the next change saves it again.
         if let Some(contents) = store::read_note(&self.path)?
@@ -170,10 +220,50 @@ impl<R: Fn(FileEvent)> NoteFile<R> {
     }
 }
 
+struct LinkUpdate {
+    renamed: PathBuf,
+    old: String,
+    new: String,
+}
+
+/// Updates the links in other notes one title at a time, on a thread of its own, because reading
+/// all notes can take longer than a save may wait. Dropping it waits for the last one.
+#[derive(Default)]
+struct LinkUpdates {
+    queue: Option<Sender<LinkUpdate>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl LinkUpdates {
+    fn update(&mut self, update: LinkUpdate) {
+        let queue = self.queue.get_or_insert_with(|| {
+            let (queue, updates) = mpsc::channel::<LinkUpdate>();
+            self.thread = Some(thread::spawn(move || {
+                for LinkUpdate { renamed, old, new } in updates {
+                    // A link that could not be updated is a link to a note that does not exist.
+                    let _ = store::update_links(&renamed, &old, &new);
+                }
+            }));
+            queue
+        });
+        let _ = queue.send(update);
+    }
+}
+
+impl Drop for LinkUpdates {
+    fn drop(&mut self) {
+        self.queue = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 fn run(inbox: &Receiver<Message>, mut file: NoteFile<impl Fn(FileEvent)>) {
     let mut unsaved: Option<Unsaved> = None;
     let mut look_due: Option<Instant> = None;
     let mut received = 0;
+    let mut finished = false;
     loop {
         let now = Instant::now();
         // A save looks at the file itself, so while one is due nothing else has to.
@@ -187,10 +277,18 @@ fn run(inbox: &Receiver<Message>, mut file: NoteFile<impl Fn(FileEvent)>) {
         let (reply, ended) = match message {
             Ok(Message::Changed(text)) => {
                 received += 1;
+                file.unnamed = Some(text.clone());
                 let due =
                     unsaved.map_or_else(|| Instant::now() + SAVE_AFTER, |unsaved| unsaved.due);
                 unsaved = Some(Unsaved { text, due });
                 continue;
+            }
+            Ok(Message::Finished) => {
+                finished = true;
+                if unsaved.is_some() {
+                    continue;
+                }
+                (None, false)
             }
             Ok(Message::Look) => {
                 look_due.get_or_insert_with(|| Instant::now() + LOOK_AFTER);
@@ -199,10 +297,18 @@ fn run(inbox: &Receiver<Message>, mut file: NoteFile<impl Fn(FileEvent)>) {
             Ok(Message::Accepted { format, version }) => {
                 file.format = format;
                 file.version = Some(version);
+                file.unnamed = None;
                 continue;
             }
-            Ok(Message::Flush(reply)) => (Some(reply), false),
-            Err(error) => (None, error == RecvTimeoutError::Disconnected),
+            Ok(Message::Flush(reply)) => {
+                finished = true;
+                (Some(reply), false)
+            }
+            Err(error) => {
+                let ended = error == RecvTimeoutError::Disconnected;
+                finished |= ended;
+                (None, ended)
+            }
         };
         let result = match unsaved.take() {
             Some(Unsaved { text, .. }) => {
@@ -221,6 +327,10 @@ fn run(inbox: &Receiver<Message>, mut file: NoteFile<impl Fn(FileEvent)>) {
                 Ok(())
             }
         };
+        if finished && unsaved.is_none() {
+            finished = false;
+            file.name();
+        }
         if let Some(reply) = reply {
             let _ = reply.send(result);
         }
@@ -397,6 +507,61 @@ mod tests {
         assert_eq!(fs::read_to_string(&copy).unwrap(), "theirs");
         assert_eq!(statuses.recv(), Ok(FileEvent::KeptBoth(copy)));
         assert_eq!(statuses.recv(), Ok(FileEvent::Saved(path)));
+    }
+
+    #[test]
+    fn a_finished_title_names_the_file_and_updates_links() {
+        let (dir, path) = note();
+        fs::write(&path, "text").unwrap();
+        let other = dir.path().join("Other.md");
+        let (saver, statuses) = start(&path);
+        fs::write(&other, "[[note]] and [[Todo]]").unwrap();
+        saver.changed("# To".into());
+        let saved = statuses.recv_timeout(PATIENCE);
+        assert_eq!(saved, Ok(FileEvent::Saved(path.clone())));
+
+        saver.changed("# Todo\ntext".into());
+        saver.finished();
+        let named = dir.path().join("Todo.md");
+        let events = [(); 2].map(|()| statuses.recv_timeout(PATIENCE).unwrap());
+        assert_eq!(
+            events,
+            [
+                FileEvent::Saved(path.clone()),
+                FileEvent::Renamed(named.clone())
+            ]
+        );
+        saver.changed("# Done\ntext".into());
+        drop(saver);
+        assert!(!path.exists() && !named.exists());
+        let done = fs::read_to_string(dir.path().join("Done.md")).unwrap();
+        assert_eq!(done, "# Done\ntext");
+        assert_eq!(fs::read_to_string(&other).unwrap(), "[[Done]] and [[Done]]");
+    }
+
+    #[test]
+    fn a_new_note_does_not_take_over_links() {
+        let (dir, path) = note();
+        let (saver, _statuses) = start(&path);
+        let other = dir.path().join("Other.md");
+        fs::write(&other, "[[Note]]").unwrap();
+        saver.changed("# Todo".into());
+        drop(saver);
+        assert!(dir.path().join("Todo.md").exists());
+        assert_eq!(fs::read_to_string(&other).unwrap(), "[[Note]]");
+    }
+
+    #[test]
+    fn a_title_from_another_program_does_not_rename_the_file() {
+        let (_dir, path) = note();
+        fs::write(&path, "old").unwrap();
+        let (saver, statuses) = start(&path);
+        fs::write(&path, "# Theirs").unwrap();
+        saver.look();
+        saver.accept(expect_offer(&statuses)).unwrap();
+        saver.finished();
+        drop(saver);
+        assert!(path.exists());
     }
 
     #[test]

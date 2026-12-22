@@ -17,6 +17,8 @@ pub struct Settings {
     /// `None` means `Documents\Notes`.
     pub notes_dir: Option<PathBuf>,
     pub placement: Option<Placement>,
+    /// The file name of the note that was open last.
+    pub last_note: Option<String>,
 }
 
 impl Settings {
@@ -35,6 +37,9 @@ impl Settings {
                 Some(("notes_dir", dir)) if !dir.is_empty() => {
                     settings.notes_dir = Some(dir.into());
                 }
+                Some(("last_note", name)) if Path::new(name).file_name() == Some(name.as_ref()) => {
+                    settings.last_note = Some(name.into());
+                }
                 Some(("placement", value)) => settings.placement = parse_placement(value),
                 _ => {}
             }
@@ -45,6 +50,9 @@ impl Settings {
         replace_file(path, |file| {
             if let Some(dir) = self.notes_dir.as_deref().and_then(Path::to_str) {
                 writeln!(file, "notes_dir={dir}")?;
+            }
+            if let Some(name) = &self.last_note {
+                writeln!(file, "last_note={name}")?;
             }
             if let Some(placement) = self.placement {
                 let Placement {
@@ -105,6 +113,7 @@ mod tests {
             Settings {
                 notes_dir: Some(r"C:\Users\Jörg\a=b ".into()),
                 placement: Some(PLACEMENT),
+                last_note: Some("Grüße = a.md".into()),
             },
             Settings::default(),
         ] {
@@ -122,6 +131,8 @@ mod tests {
         );
         assert_eq!(load(b"notes_dir=\xff"), Settings::default());
         assert_eq!(load("notes_dir=\nnonsense"), Settings::default());
+        assert_eq!(load("last_note=../a.md"), Settings::default());
+        assert_eq!(load("last_note="), Settings::default());
     }
 
     #[test]

@@ -119,6 +119,8 @@ pub struct App {
     file_events: Receiver<FileEvent>,
     watch: Option<FolderWatch>,
     words: Option<usize>,
+    /// The line of the latest edit, until the caret leaves it.
+    edited_line: Option<usize>,
     pub events: Events,
 }
 
@@ -157,6 +159,7 @@ impl App {
             file_events,
             watch: None,
             words: None,
+            edited_line: None,
             events: Events::default(),
         };
         app.update_pin();
@@ -264,14 +267,20 @@ impl App {
         if change.start == change.old_end && change.start == change.new_end {
             return None;
         }
-        let edit = self.text_changed(before, change);
-        self.saver.changed(edit.after.clone());
+        let edit = self.text_edited(before, change);
         self.hovered = None;
         self.update_pin();
         self.chrome.typed();
         self.hide_pointer();
         self.show_caret();
         Some(edit)
+    }
+
+    fn text_edited(&mut self, before: Rope, change: Change) -> TextEdit {
+        let edit = self.text_changed(before, change);
+        self.saver.changed(edit.after.clone());
+        self.edited_line = Some(edit.after.char_to_line(change.start));
+        edit
     }
 
     fn text_changed(&mut self, before: Rope, change: Change) -> TextEdit {
@@ -452,8 +461,7 @@ impl App {
         let Some(change) = self.doc.tick(line) else {
             return;
         };
-        let edit = self.text_changed(before, change);
-        self.saver.changed(edit.after.clone());
+        let edit = self.text_edited(before, change);
         self.events.edits.push(edit);
     }
 
@@ -665,6 +673,7 @@ impl App {
         self.keep_watch();
         self.note = Note::new(note, folder);
         self.save_error = None;
+        self.edited_line = None;
         self.words = None;
         let before = self.doc.text().clone();
         self.doc = Document::new(&note.text);
@@ -711,6 +720,23 @@ impl App {
         self.saver.look();
     }
 
+    /// Once the caret has left the line that was edited, the note's title can name the file.
+    pub fn finish_edit(&mut self) {
+        let Some(edited) = self.edited_line else {
+            return;
+        };
+        if !self.focused || self.text().char_to_line(self.caret().at) != edited {
+            self.edited_line = None;
+            self.saver.finished();
+        }
+    }
+
+    /// The file name of the note, once there is a file.
+    pub fn note_name(&self) -> Option<String> {
+        let name = self.note.path.file_name()?.to_str()?;
+        self.note.exists.then(|| name.to_owned())
+    }
+
     pub fn next_file_event(&self) -> Option<FileEvent> {
         self.file_events.try_recv().ok()
     }
@@ -729,6 +755,10 @@ impl App {
                 }
                 self.keep_watch();
                 None
+            }
+            FileEvent::Renamed(path) => {
+                self.note.path = path;
+                return;
             }
             FileEvent::KeptBoth(copy) => {
                 self.set_notice(format!(

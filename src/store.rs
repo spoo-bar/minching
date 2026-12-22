@@ -1,3 +1,4 @@
+use crate::markdown;
 use ropey::Rope;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -55,6 +56,52 @@ pub struct OpenNote {
     pub skipped: Option<PathBuf>,
 }
 
+/// Opens the note that was open last, or without it the one that changed last. A folder without
+/// notes gets a new one.
+pub fn open_last_note(dir: &Path, last: Option<&str>) -> io::Result<OpenNote> {
+    let last = last
+        .map(|name| dir.join(name))
+        .filter(|path| path.is_file());
+    let Some(path) = last.or_else(|| newest_note(dir)) else {
+        return open_note(dir);
+    };
+    let Some(contents) = decode(read_patiently(&path).map_err(|error| naming(&path, error))?)
+    else {
+        let mut note = open_note(dir)?;
+        note.skipped.get_or_insert(path);
+        return Ok(note);
+    };
+    Ok(OpenNote {
+        path,
+        text: contents.text,
+        format: contents.format,
+        version: Some(contents.version),
+        skipped: None,
+    })
+}
+
+fn newest_note(dir: &Path) -> Option<PathBuf> {
+    let newest = notes(dir).ok()?.max_by_key(|note| {
+        let changed = note.metadata().and_then(|metadata| metadata.modified());
+        changed.ok()
+    });
+    newest.map(|note| note.path())
+}
+
+fn notes(dir: &Path) -> io::Result<impl Iterator<Item = fs::DirEntry>> {
+    let is_note = |entry: &fs::DirEntry| {
+        let path = entry.path();
+        path.extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+            && path.is_file()
+    };
+    Ok(fs::read_dir(dir)?.filter_map(Result::ok).filter(is_note))
+}
+
+fn naming(path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
 /// Opens the note in `dir`. A note that does not exist yet opens empty and creates no file.
 ///
 /// Fails when the note exists but cannot be read now, for example because another program locks
@@ -74,10 +121,7 @@ pub fn open_note(dir: &Path) -> io::Result<OpenNote> {
                 });
             }
             Err(_) if path.is_dir() => None,
-            Err(error) => {
-                let message = format!("{}: {error}", path.display());
-                return Err(io::Error::new(error.kind(), message));
-            }
+            Err(error) => return Err(naming(&path, error)),
         };
         if let Some(contents) = contents {
             return Ok(OpenNote {
@@ -104,8 +148,12 @@ pub fn read_note(path: &Path) -> io::Result<Option<Contents>> {
 
 /// Note.md, Note 2.md, Note 3.md and so on.
 fn names(dir: &Path) -> impl Iterator<Item = PathBuf> {
-    let others = (2u64..).map(|number| format!("Note {number}.md"));
-    std::iter::once(NOTE_NAME.to_owned())
+    numbered(dir, "Note")
+}
+
+fn numbered(dir: &Path, stem: &str) -> impl Iterator<Item = PathBuf> {
+    let others = (2u64..).map(move |number| format!("{stem} {number}.md"));
+    std::iter::once(format!("{stem}.md"))
         .chain(others)
         .map(move |name| dir.join(name))
 }
@@ -189,6 +237,131 @@ pub fn save(path: &Path, text: &Rope, format: FileFormat, mut known: Version) ->
         version,
         copies,
     })
+}
+
+/// Names the file after `title`, and returns its new path. A number tells it from other notes
+/// with that title.
+pub fn rename(path: &Path, title: &str) -> io::Result<PathBuf> {
+    let (Some(dir), Some(stem)) = (path.parent(), stem_for(title)) else {
+        return Ok(path.to_owned());
+    };
+    for name in numbered(dir, &stem) {
+        if name == path {
+            return Ok(name);
+        }
+        match move_into_place(path, &name, Existing::Keep) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            result => return result.map(|()| name),
+        }
+    }
+    unreachable!("there is always another name")
+}
+
+/// What Windows accepts of `title` as a file name. `None` if nothing is left.
+fn stem_for(title: &str) -> Option<String> {
+    const LONGEST: usize = 100;
+    const DEVICES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+    let allowed = title.replace(
+        |char: char| char.is_control() || r#"<>:"/\|?*"#.contains(char),
+        " ",
+    );
+    let words = Vec::from_iter(allowed.split_whitespace()).join(" ");
+    let cut: String = words
+        .trim_start_matches('.')
+        .chars()
+        .take(LONGEST)
+        .collect();
+    let stem = cut.trim_matches([' ', '.']);
+    let device = stem
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_uppercase();
+    let port = device
+        .strip_prefix("COM")
+        .or_else(|| device.strip_prefix("LPT"));
+    let reserved =
+        DEVICES.contains(&device.as_str()) || port.is_some_and(|port| port.chars().count() == 1);
+    match stem {
+        "" => None,
+        _ if reserved => Some(format!("_{stem}")),
+        _ => Some(stem.to_owned()),
+    }
+}
+
+/// The first heading, or without one the file name.
+pub fn title<L: AsRef<str>>(path: &Path, lines: impl IntoIterator<Item = L>) -> String {
+    markdown::title(lines).unwrap_or_else(|| {
+        path.file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into()
+    })
+}
+
+/// Changes `[[old]]` to `[[new]]` in every note beside `renamed`. Does nothing while another
+/// note still has the old title, because the links may mean that one.
+pub fn update_links(renamed: &Path, old: &str, new: &str) -> io::Result<()> {
+    let Some(dir) = renamed.parent() else {
+        return Ok(());
+    };
+    if new.contains(['[', ']']) {
+        return Ok(());
+    }
+    let mut linking = Vec::new();
+    for note in notes(dir)? {
+        let path = note.path();
+        if path == renamed {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if markdown::same_title(&title(&path, text.lines()), old) {
+            return Ok(());
+        }
+        if replace_links(&text, old, new).is_some() {
+            linking.push(path);
+        }
+    }
+    // One note that cannot be written must not keep the others from being updated.
+    let mut result = Ok(());
+    for path in linking {
+        result = result.and(rewrite_links(&path, old, new));
+    }
+    result
+}
+
+fn rewrite_links(path: &Path, old: &str, new: &str) -> io::Result<()> {
+    loop {
+        let bytes = read_patiently(path)?;
+        let text = str::from_utf8(&bytes).ok();
+        let Some(text) = text.and_then(|text| replace_links(text, old, new)) else {
+            return Ok(());
+        };
+        let draft = Draft::write(path, |file| file.write_all(text.as_bytes()))?;
+        // Another program may have saved the note in the meantime.
+        if read_patiently(path)? == bytes {
+            return draft.replace_existing();
+        }
+    }
+}
+
+fn replace_links(text: &str, old: &str, new: &str) -> Option<String> {
+    let mut links = markdown::links(text);
+    links.retain(|link| markdown::same_title(&text[link.clone()], old));
+    if links.is_empty() {
+        return None;
+    }
+    let mut replaced = String::with_capacity(text.len());
+    let mut at = 0;
+    for link in links {
+        replaced += &text[at..link.start];
+        replaced += new;
+        at = link.end;
+    }
+    Some(replaced + &text[at..])
 }
 
 /// A retried save finds the copy that the failed one made, instead of making another.
@@ -561,6 +734,101 @@ mod tests {
         let second = dir.path().join("Note (other version 2).md");
         assert_eq!(read(&second), "theirs again");
         assert_eq!(files(dir.path()).len(), 3);
+    }
+
+    #[test]
+    fn a_note_is_named_after_its_title() {
+        let dir = tempdir().unwrap();
+        let name = |title: &str, from: &Path| {
+            let path = rename(from, title).unwrap();
+            assert_eq!(read(&path), "text");
+            path
+        };
+        let path = dir.path().join(NOTE_NAME);
+        fs::write(&path, "text").unwrap();
+        let path = name("todo", &path);
+        assert_eq!(files(dir.path()), ["todo.md"]);
+        let path = name("Todo", &path);
+        assert_eq!(files(dir.path()), ["Todo.md"]);
+        fs::write(dir.path().join("Plan.md"), "another").unwrap();
+        let path = name("Plan", &path);
+        assert_eq!(files(dir.path()), ["Plan 2.md", "Plan.md"]);
+        assert_eq!(name("Plan", &path), path);
+        assert_eq!(name("...", &path), path);
+        assert_eq!(read(&dir.path().join("Plan.md")), "another");
+    }
+
+    #[test]
+    fn a_title_becomes_a_name_that_windows_accepts() {
+        for (title, stem) in [
+            ("Grüße an Anna", "Grüße an Anna"),
+            ("Call: Jonas / shelves?", "Call Jonas shelves"),
+            ("..hidden. ", "hidden"),
+            ("con", "_con"),
+            ("NUL.txt", "_NUL.txt"),
+            ("lpt1", "_lpt1"),
+            ("Contact", "Contact"),
+            ("COM port", "COM port"),
+        ] {
+            assert_eq!(stem_for(title).as_deref(), Some(stem));
+        }
+        assert_eq!(stem_for(" ?.. "), None);
+        assert_eq!(stem_for(&"ü".repeat(300)).unwrap().chars().count(), 100);
+    }
+
+    #[test]
+    fn links_follow_a_new_title() {
+        let dir = tempdir().unwrap();
+        let file = |name: &str| dir.path().join(name);
+        fs::write(file("New.md"), "# New\n[[Old]]").unwrap();
+        fs::write(
+            file("a.md"),
+            "\u{feff}see [[old]]\r\nand [[Older]]\n`[[Old]]`",
+        )
+        .unwrap();
+        fs::write(file("b.md"), b"[[Old]] \xff").unwrap();
+        fs::write(file("c.txt"), "[[Old]]").unwrap();
+        update_links(&file("New.md"), "Old", "New").unwrap();
+        assert_eq!(
+            read(&file("a.md")),
+            "\u{feff}see [[New]]\r\nand [[Older]]\n`[[Old]]`"
+        );
+        assert_eq!(fs::read(file("b.md")).unwrap(), b"[[Old]] \xff");
+        assert_eq!(read(&file("c.txt")), "[[Old]]");
+        assert_eq!(files(dir.path()).len(), 4);
+    }
+
+    #[test]
+    fn links_stay_while_another_note_has_the_old_title() {
+        let dir = tempdir().unwrap();
+        let file = |name: &str| dir.path().join(name);
+        fs::write(file("New.md"), "# New").unwrap();
+        fs::write(file("Old 2.md"), "# old").unwrap();
+        fs::write(file("a.md"), "[[Old]]").unwrap();
+        update_links(&file("New.md"), "Old", "New").unwrap();
+        assert_eq!(read(&file("a.md")), "[[Old]]");
+    }
+
+    #[test]
+    fn the_last_note_opens_again_or_else_the_newest() {
+        let dir = tempdir().unwrap();
+        let open = |last| open_last_note(dir.path(), last).unwrap();
+        assert_eq!(open(Some("gone.md")).version, None);
+        let old = std::time::SystemTime::now() - Duration::from_secs(60);
+        for (name, changed) in [("a.md", old), ("b.md", old + Duration::from_secs(9))] {
+            fs::write(dir.path().join(name), name).unwrap();
+            let file = File::options().write(true).open(dir.path().join(name));
+            file.unwrap().set_modified(changed).unwrap();
+        }
+        fs::write(dir.path().join("newer.txt"), "").unwrap();
+        assert_eq!(open(Some("a.md")).text, "a.md");
+        assert_eq!(open(Some("gone.md")).text, "b.md");
+        assert_eq!(open(None).text, "b.md");
+
+        fs::write(dir.path().join("a.md"), b"\xff").unwrap();
+        let note = open(Some("a.md"));
+        assert_eq!(note.skipped, Some(dir.path().join("a.md")));
+        assert_eq!(note.version, None);
     }
 
     #[test]

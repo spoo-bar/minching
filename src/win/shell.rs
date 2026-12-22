@@ -73,7 +73,10 @@ impl Places {
         } else {
             folder.display().to_string()
         };
-        Ok((store::open_note(&folder)?, name))
+        Ok((
+            store::open_last_note(&folder, self.settings.last_note.as_deref())?,
+            name,
+        ))
     }
 }
 
@@ -193,7 +196,10 @@ impl Shell {
                 None => break,
             }
         }
-        let events = self.with(|app| std::mem::take(&mut app.events));
+        let events = self.with(|app| {
+            app.finish_edit();
+            std::mem::take(&mut app.events)
+        });
         self.dispatching.set(false);
         if let (Some(input), Some(events)) = (self.text_input(), events) {
             input.notify(&events);
@@ -245,6 +251,21 @@ impl Shell {
             }
             self.with(|app| app.on_file_event(event));
         }
+        self.remember_note();
+    }
+
+    /// The next launch opens the same note.
+    fn remember_note(&self) {
+        let (Some(Some(name)), Ok(mut places)) = (
+            self.with(|app| app.note_name()),
+            self.places.try_borrow_mut(),
+        ) else {
+            return;
+        };
+        if places.settings.last_note.as_ref() != Some(&name) {
+            places.settings.last_note = Some(name);
+            let _ = places.settings.save(&places.settings_file);
+        }
     }
 
     fn copy_selection(&self) -> bool {
@@ -265,12 +286,13 @@ impl Shell {
         let Ok(mut places) = self.places.try_borrow_mut() else {
             return;
         };
-        let previous = (places.notes_dir.take(), places.settings.notes_dir.clone());
+        let previous = (places.notes_dir.take(), places.settings.clone());
         places.settings.notes_dir = Some(folder);
+        places.settings.last_note = None;
         let (note, folder) = match places.open_note() {
             Ok(opened) => opened,
             Err(error) => {
-                (places.notes_dir, places.settings.notes_dir) = previous;
+                (places.notes_dir, places.settings) = previous;
                 self.with(|app| app.set_notice(format!("Not opened: {error}")));
                 return;
             }
@@ -311,6 +333,7 @@ impl Shell {
         {
             return;
         }
+        self.take_file_events();
         self.save_placement();
         let _ = unsafe { DestroyWindow(self.hwnd) };
     }
@@ -489,6 +512,8 @@ impl Shell {
                     }
                     app.redraw();
                 });
+                // This message is sent, not posted, so the main loop does not notice it.
+                self.wake();
                 return None;
             }
 
@@ -549,6 +574,7 @@ impl Shell {
             }
             WM_ENDSESSION if wparam.0 != 0 => {
                 self.with(|app| app.flush());
+                self.take_file_events();
                 self.save_placement();
             }
             WM_DESTROY => {
