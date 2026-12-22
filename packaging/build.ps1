@@ -1,5 +1,6 @@
-# Builds dist\Minching-Setup.exe and dist\Minching.msix from the release build.
-# Needs Inno Setup 6 and the Windows SDK. Run `cargo build --locked --release` first.
+# Builds everything that is published, from the release build, into dist: Minching-Setup.exe,
+# Minching.msix for the Microsoft Store, the winget manifest and the Chocolatey package.
+# Needs Inno Setup 6, the Windows SDK and Chocolatey. Run `cargo build --locked --release` first.
 #
 # The three MSIX_* variables are the identity that Partner Center gives the app. Without them
 # the package gets a development identity, which the Store rejects.
@@ -44,3 +45,27 @@ Set-Content "$layout\AppxManifest.xml" $manifest -Encoding utf8
 & "$tools\makepri.exe" createconfig /cf target\priconfig.xml /dq en-US /o
 & "$tools\makepri.exe" new /pr $layout /cf target\priconfig.xml /mn "$layout\AppxManifest.xml" /of "$layout\resources.pri" /o
 & "$tools\makeappx.exe" pack /d $layout /p dist\Minching.msix /o
+
+# winget and Chocolatey download the installer from the release of this version and check its hash.
+$url = "https://github.com/spoo-bar/minching/releases/download/v$version/Minching-Setup.exe"
+$hash = (Get-FileHash dist\Minching-Setup.exe -Algorithm SHA256).Hash
+
+function Expand-Template($source, $target) {
+    $text = (Get-Content -Raw $source).
+        Replace('@VERSION@', $version).
+        Replace('@URL@', $url).
+        Replace('@SHA256@', $hash)
+    Set-Content $target $text -Encoding utf8
+}
+
+foreach ($folder in 'dist\winget', 'target\choco') {
+    if (Test-Path $folder) { Remove-Item -Recurse -Force $folder }
+}
+New-Item -ItemType Directory dist\winget, target\choco\tools | Out-Null
+foreach ($file in Get-ChildItem packaging\winget\*.yaml) {
+    Expand-Template $file.FullName "dist\winget\$($file.Name)"
+}
+Copy-Item packaging\chocolatey\minching.nuspec target\choco
+Expand-Template packaging\chocolatey\chocolateyinstall.ps1 target\choco\tools\chocolateyinstall.ps1
+choco pack target\choco\minching.nuspec --version $version --output-directory dist
+

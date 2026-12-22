@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>minching</id>
+    <!-- packaging/build.ps1 sets the version. -->
+    <version>0.0.0</version>
+    <title>Minching</title>
+    <authors>spoo-bar</authors>
+    <owners>spoo-bar</owners>
+    <projectUrl>https://github.com/spoo-bar/minching</projectUrl>
+    <packageSourceUrl>https://github.com/spoo-bar/minching/tree/main/packaging/chocolatey</packageSourceUrl>
+    <licenseUrl>https://github.com/spoo-bar/minching/blob/main/LICENSE</licenseUrl>
+    <iconUrl>https://raw.githubusercontent.com/spoo-bar/minching/main/packaging/msix/Assets/Square150x150Logo.scale-200.png</iconUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <tags>minching markdown notes</tags>
+    <summary>A calm, fast Markdown notes app for Windows 11</summary>
+    <description>A notes app for Windows 11 that opens fast and shows only your text. Notes are plain Markdown files, saved as you type.</description>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools"/>
+  </files>
+</package>

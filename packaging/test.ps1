@@ -42,6 +42,32 @@ Write-Host 'Installer: uninstall'
 Invoke-Setup "$installed\unins000.exe" $silent
 Wait-Until 'the exe is gone' { -not (Test-Path "$installed\minching.exe") }
 
+Write-Host 'Chocolatey: install for everyone, start and uninstall'
+# The release does not exist yet, so a copy of the package takes the installer from dist.
+$copy = 'target\choco-test'
+if (Test-Path $copy) { Remove-Item -Recurse -Force $copy }
+Copy-Item -Recurse target\choco $copy
+$script = "$copy\tools\chocolateyinstall.ps1"
+$setupPath = (Resolve-Path dist\Minching-Setup.exe).Path
+(Get-Content -Raw $script) -replace 'https://[^'']+', $setupPath | Set-Content $script
+$version = (Get-ChildItem dist\minching.*.nupkg).BaseName -replace '^minching\.'
+choco pack "$copy\minching.nuspec" --version $version --output-directory $copy
+choco install minching --source (Resolve-Path $copy).Path --yes --no-progress
+Start-Process "$env:ProgramFiles\Minching\minching.exe"
+$process = Wait-Window
+Stop-Process -Id $process.Id
+$process.WaitForExit()
+choco uninstall minching --yes
+Wait-Until 'Chocolatey removed the exe' { -not (Test-Path "$env:ProgramFiles\Minching\minching.exe") }
+
+# Not every runner image has winget.
+if (Get-Command winget -ErrorAction SilentlyContinue) {
+    Write-Host 'winget: validate the manifest'
+    winget validate --manifest dist\winget
+} else {
+    Write-Host '::warning::winget is not installed, so the manifest was not validated'
+}
+
 Write-Host 'MSIX: sign with a throwaway certificate, install and start'
 $manifest = [xml](Get-Content -Raw target\msix\AppxManifest.xml)
 $publisher = $manifest.Package.Identity.Publisher

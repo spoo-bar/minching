@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+PackageIdentifier: spoo-bar.Minching
+PackageVersion: @VERSION@
+PackageLocale: en-US
+Publisher: spoo-bar
+PublisherUrl: https://github.com/spoo-bar
+PackageName: Minching
+PackageUrl: https://github.com/spoo-bar/minching
+License: GPL-3.0
+LicenseUrl: https://github.com/spoo-bar/minching/blob/main/LICENSE
+PrivacyUrl: https://github.com/spoo-bar/minching/blob/main/PRIVACY.md
+ShortDescription: A calm, fast Markdown notes app for Windows 11
+Tags:
+  - markdown
+  - notes
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0

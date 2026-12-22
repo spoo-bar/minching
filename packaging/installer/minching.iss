@@ -1,5 +1,6 @@
-; The installer from the website. Built by packaging/build.ps1, which passes Version and Exe.
-; It installs for the current user only, so it needs no administrator rights.
+; The installer that winget and Chocolatey run. Built by packaging/build.ps1, which passes Version
+; and Exe. It installs for the current user without administrator rights, or with /ALLUSERS for
+; everyone, which Chocolatey does.
 
 [Setup]
 ; Never change AppId: it is how an update finds the installed copy.
@@ -12,6 +13,7 @@ DefaultDirName={autopf}\Minching
 DisableProgramGroupPage=yes
 DisableDirPage=yes
 PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=commandline
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.22000

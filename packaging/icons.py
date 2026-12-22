@@ -36,8 +36,6 @@ def main():
     for size in (16, 24, 32, 48, 256):
         draw(size).save(assets / f"Square44x44Logo.targetsize-{size}_altform-unplated.png")
 
-    draw(256).save(ROOT / "site/icon.png")
-
 
 if __name__ == "__main__":
     main()

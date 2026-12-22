@@ -117,14 +117,16 @@ jobs:
   release:
     if: github.ref_type == 'tag'
     needs: [lint, test, package]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    runs-on: windows-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
+      WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+      CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
     steps:
       - uses: actions/checkout@v7
       - name: Check that the tag names the version
@@ -133,8 +135,16 @@ jobs:
         with:
           name: packages
           path: dist
-      # The website links to this file name. The MSIX is left out: it goes to the Store by hand.
+      # winget and Chocolatey download the installer from here, so this comes first.
       - name: Publish the installer
         run: |
           gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --generate-notes
           gh release upload "$TAG" dist/Minching-Setup.exe --clobber
+      - name: Submit to winget
+        if: env.WINGET_CREATE_GITHUB_TOKEN != ''
+        run: |
+          curl -fsSLo wingetcreate.exe https://aka.ms/wingetcreate/latest
+          ./wingetcreate.exe submit dist/winget
+      - name: Push to Chocolatey
+        if: env.CHOCOLATEY_API_KEY != ''
+        run: choco push "dist/minching.${TAG#v}.nupkg" --source https://push.chocolatey.org/ --api-key "$CHOCOLATEY_API_KEY"
