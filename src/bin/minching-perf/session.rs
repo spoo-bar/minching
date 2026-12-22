@@ -1,0 +1,349 @@
+//! One running minching.exe: starting it, sending it input, and waiting for its trace lines.
+
+use std::error::Error;
+use std::ffi::c_void;
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
+    MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_RETURN,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowThreadProcessId, SW_HIDE, SW_SHOW, SetForegroundWindow,
+    ShowWindow,
+};
+
+pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+const PATIENCE: Duration = Duration::from_secs(10);
+/// The app counts as idle after this long without a frame. It is also the pause between keys.
+const IDLE: Duration = Duration::from_millis(40);
+
+const NOTE: &str = "Einkauf\n\nMilch, Brot und Käse. Danach die Bücher zur Bibliothek bringen.\n";
+
+/// The time from an event to its frame, in milliseconds.
+#[derive(Clone, Copy)]
+pub struct Latency {
+    /// When the app had handed the frame to Windows.
+    pub presented: f64,
+    /// When Windows had put the frame on the screen.
+    pub composed: f64,
+}
+
+/// Folders of our own, so that measuring never touches the user's notes.
+pub struct Scratch(PathBuf);
+
+impl Scratch {
+    pub fn new() -> Self {
+        let name = format!("minching-perf-{}", std::process::id());
+        Self(std::env::temp_dir().join(name))
+    }
+    fn state(&self) -> PathBuf {
+        self.0.join("state")
+    }
+    fn notes(&self) -> PathBuf {
+        self.0.join("notes")
+    }
+    fn note(&self) -> PathBuf {
+        self.notes().join("Note.md")
+    }
+    /// Gives every launch the same start: one short note and no settings.
+    fn reset(&self) -> Result<()> {
+        if self.0.exists() {
+            fs::remove_dir_all(&self.0)?;
+        }
+        fs::create_dir_all(self.state())?;
+        fs::create_dir_all(self.notes())?;
+        fs::write(self.note(), NOTE)?;
+        Ok(())
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+enum Trace {
+    Window(HWND),
+    Frame { presented: i64, composed: i64 },
+    Ready,
+}
+
+// An HWND is a number that any thread may hold.
+unsafe impl Send for Trace {}
+
+pub struct Session<'a> {
+    app: Child,
+    trace: Receiver<Trace>,
+    window: HWND,
+    scratch: &'a Scratch,
+    pub first_frame: Latency,
+}
+
+impl<'a> Session<'a> {
+    /// Starts the app and waits for its first frame.
+    pub fn launch(app: &Path, scratch: &'a Scratch) -> Result<Self> {
+        scratch.reset()?;
+        let mut command = Command::new(app);
+        command
+            .arg("--trace")
+            .arg("--state-dir")
+            .arg(scratch.state())
+            .arg("--notes-dir")
+            .arg(scratch.notes())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+
+        let launched = now()?;
+        let mut app = command
+            .spawn()
+            .map_err(|error| format!("could not start {}: {error}", app.display()))?;
+        let output = app.stdout.take();
+        let (_, trace) = mpsc::channel();
+        // From here on, dropping the session ends the app.
+        let mut session = Self {
+            app,
+            trace,
+            window: HWND::default(),
+            scratch,
+            first_frame: Latency {
+                presented: 0.0,
+                composed: 0.0,
+            },
+        };
+        session.trace = read_trace(output.ok_or("the app has no output to read")?);
+        session.window = session.wait("its window", |line| match line {
+            Trace::Window(window) => Some(window),
+            _ => None,
+        })?;
+        session.first_frame = session.next_frame(launched, "its first frame")?;
+        Ok(session)
+    }
+
+    /// Waits until everything that starts after the first frame is running.
+    pub fn wait_until_ready(&self) -> Result<()> {
+        self.wait("the end of its startup", |line| {
+            matches!(line, Trace::Ready).then_some(())
+        })?;
+        self.wait_until_idle()
+    }
+
+    /// Types letters, spaces and newlines, and returns the latency of each key.
+    pub fn type_keys(&self, text: &str) -> Result<Vec<Latency>> {
+        self.bring_to_front()?;
+        self.wait_until_idle()?;
+        text.chars()
+            .map(|c| {
+                if unsafe { GetForegroundWindow() } != self.window {
+                    return Err(
+                        "the Minching window lost the focus while keys were being typed. \
+                        Leave the computer alone until the measurement ends."
+                            .into(),
+                    );
+                }
+                let pressed = now()?;
+                press(c)?;
+                let latency = self.next_frame(pressed, "the frame for a key press")?;
+                self.wait_until_idle()?;
+                Ok(latency)
+            })
+            .collect()
+    }
+
+    /// Hides the window and measures how long it takes to come back.
+    pub fn show_again(&self) -> Result<Latency> {
+        let _ = unsafe { ShowWindow(self.window, SW_HIDE) };
+        self.wait_until_idle()?;
+        let shown = now()?;
+        let _ = unsafe { ShowWindow(self.window, SW_SHOW) };
+        self.next_frame(shown, "a frame after its hidden window was shown again")
+    }
+
+    /// Proves that the measured keys really were typed into the note.
+    pub fn check_saved(&self, typed: &str) -> Result<()> {
+        let expected = NOTE.len() + typed.len();
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let saved = fs::read(self.scratch.note())?.len();
+            if saved == expected {
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                return Err(format!(
+                    "the note is {saved} bytes long after typing, not the expected {expected}, \
+                     so the measured frames were not for the typed keys"
+                )
+                .into());
+            }
+            thread::sleep(IDLE);
+        }
+    }
+
+    fn bring_to_front(&self) -> Result<()> {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let front = unsafe { GetForegroundWindow() };
+            if front == self.window {
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                return Err("the Minching window could not be brought to the front, \
+                    and without that the keys would go to another program"
+                    .into());
+            }
+            unsafe {
+                // Windows lets a thread choose the front window only while it shares the input
+                // state of the thread that has it now.
+                let ours = GetCurrentThreadId();
+                let theirs = GetWindowThreadProcessId(front, None);
+                let attached = AttachThreadInput(ours, theirs, true);
+                let _ = SetForegroundWindow(self.window);
+                if attached.as_bool() {
+                    let _ = AttachThreadInput(ours, theirs, false);
+                }
+            }
+            thread::sleep(IDLE);
+        }
+    }
+
+    fn next_frame(&self, since: i64, awaited: &str) -> Result<Latency> {
+        let (presented, composed) = self.wait(awaited, |line| match line {
+            // A frame that was already on its way does not show the event.
+            Trace::Frame {
+                presented,
+                composed,
+            } if presented > since => Some((presented, composed)),
+            _ => None,
+        })?;
+        Ok(Latency {
+            presented: milliseconds(presented - since)?,
+            composed: milliseconds(composed - since)?,
+        })
+    }
+
+    fn wait_until_idle(&self) -> Result<()> {
+        let deadline = Instant::now() + PATIENCE;
+        while Instant::now() < deadline {
+            match self.trace.recv_timeout(IDLE) {
+                Ok(_) => {}
+                Err(RecvTimeoutError::Timeout) => return Ok(()),
+                Err(RecvTimeoutError::Disconnected) => return Err(ended("it was idle")),
+            }
+        }
+        Err(format!("Minching was still drawing after {PATIENCE:?}, so it is never idle").into())
+    }
+
+    fn wait<T>(&self, awaited: &str, mut wanted: impl FnMut(Trace) -> Option<T>) -> Result<T> {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.trace.recv_timeout(left) {
+                Ok(line) => {
+                    if let Some(found) = wanted(line) {
+                        return Ok(found);
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(format!("Minching did not report {awaited} in {PATIENCE:?}").into());
+                }
+                Err(RecvTimeoutError::Disconnected) => return Err(ended(awaited)),
+            }
+        }
+    }
+}
+
+impl Drop for Session<'_> {
+    fn drop(&mut self) {
+        let _ = self.app.kill();
+        let _ = self.app.wait();
+    }
+}
+
+fn ended(awaited: &str) -> Box<dyn Error> {
+    format!(
+        "Minching ended before it reported {awaited}. If another Minching is open, close it first."
+    )
+    .into()
+}
+
+fn read_trace(output: ChildStdout) -> Receiver<Trace> {
+    let (sender, trace) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(output)
+            .lines()
+            .map_while(std::io::Result::ok)
+        {
+            if let Some(line) = parse(&line)
+                && sender.send(line).is_err()
+            {
+                return;
+            }
+        }
+    });
+    trace
+}
+
+fn parse(line: &str) -> Option<Trace> {
+    let fields: Vec<_> = line.split(' ').collect();
+    match fields[..] {
+        ["window", window] => {
+            let window: isize = window.parse().ok()?;
+            Some(Trace::Window(HWND(window as *mut c_void)))
+        }
+        ["frame", presented, composed] => Some(Trace::Frame {
+            presented: presented.parse().ok()?,
+            composed: composed.parse().ok()?,
+        }),
+        ["ready"] => Some(Trace::Ready),
+        _ => None,
+    }
+}
+
+fn press(c: char) -> Result<()> {
+    // Letters and the space have the virtual key code of their upper-case ASCII character.
+    let key = if c == '\n' {
+        VK_RETURN
+    } else {
+        VIRTUAL_KEY(u16::try_from(c.to_ascii_uppercase())?)
+    };
+    let scan = unsafe { MapVirtualKeyW(key.0.into(), MAPVK_VK_TO_VSC) } as u16;
+    let events = [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP].map(|flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                wScan: scan,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    });
+    let sent = unsafe { SendInput(&events, size_of::<INPUT>() as i32) };
+    if sent as usize != events.len() {
+        return Err("Windows refused the simulated key press".into());
+    }
+    Ok(())
+}
+
+fn now() -> Result<i64> {
+    let mut ticks = 0;
+    unsafe { QueryPerformanceCounter(&mut ticks) }?;
+    Ok(ticks)
+}
+
+fn milliseconds(ticks: i64) -> Result<f64> {
+    let mut per_second = 0;
+    unsafe { QueryPerformanceFrequency(&mut per_second) }?;
+    Ok(ticks as f64 * 1000.0 / per_second as f64)
+}
