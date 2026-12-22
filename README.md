@@ -1,1 +1,24 @@
-# minching
+# Minching
+
+A notes app for Windows 11 that opens fast and shows only your text. Notes are plain Markdown files, saved as you type.
+
+Version 0.1 has one window with one note, `Documents\Notes\Note.md`. It has no search, tags, links or Markdown styling yet.
+
+**Do not edit the note in another program while Minching has it open.** Minching does not notice, and its next save overwrites the other change.
+
+## Build and test
+
+You need [Rust](https://rustup.rs) and the Visual Studio C++ build tools.
+
+```
+cargo run --release
+cargo test -- --test-threads=1
+```
+
+The tests press real keys, so leave the keyboard and mouse alone while they run.
+
+## Measure the speed
+
+1. Download the `minching` artifact from the latest CI run and extract it.
+2. Close Minching, then run `.\minching-perf.exe`. Leave the computer alone until it prints the results.
+3. Restart Windows, then run `.\minching-perf.exe --cold` to measure the first launch after a restart.
