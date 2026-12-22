@@ -274,6 +274,14 @@ impl Session {
     }
 
     pub fn double_click(&self, x: f32, y: f32) {
+        self.clicks(x, y, 2);
+    }
+
+    pub fn click(&self, x: f32, y: f32) {
+        self.clicks(x, y, 1);
+    }
+
+    fn clicks(&self, x: f32, y: f32, count: usize) {
         self.move_mouse(x, y);
         let button = |flags| INPUT {
             r#type: INPUT_MOUSE,
@@ -285,7 +293,7 @@ impl Session {
             },
         };
         let click = [button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)];
-        self.send(&[click, click].concat());
+        self.send(&click.repeat(count));
     }
 
     /// In DIPs.

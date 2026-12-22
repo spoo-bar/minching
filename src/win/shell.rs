@@ -614,8 +614,7 @@ impl Shell {
             if !app.mouse_moved(screen) {
                 return false;
             }
-            app.hover(app.on_folder_link(at).then_some(Control::FolderLink));
-            app.set_pointer();
+            app.point_at(at);
             app.dragging()
         });
         if dragged == Some(true) {

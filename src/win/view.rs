@@ -4,6 +4,7 @@
 //! Only paragraphs near the visible part are ever laid out, so nothing here may depend on the
 //! height of the whole note.
 
+use super::paragraph::{Face, Paragraph};
 use crate::document::{Change, Document};
 use ropey::Rope;
 use std::collections::HashMap;
@@ -16,19 +17,23 @@ use windows_text::{
 };
 
 pub const LINE_HEIGHT: f32 = 30.0;
-const CARET: Vector2 = Vector2 { x: 2.0, y: 24.0 };
+const CARET_WIDTH: f32 = 2.0;
 const FAMILY: &str = "Atkinson Hyperlegible Next";
 /// The caret line stays at least this far from the top and bottom edge, clear of the chrome.
 const CARET_MARGIN: f32 = 60.0;
+/// Room left of the column that the longest heading marks need. More of it changes nothing.
+const WIDEST_MARGIN: f32 = 100.0;
 /// How far a selected line end reaches past the text, so that selected empty lines show.
 const NEWLINE_WIDTH: f32 = 6.0;
-/// Beyond the end of any visual line.
-const FAR_RIGHT: f32 = 1e6;
+/// Beyond either end of any visual line.
+const FAR_AWAY: f32 = 1e6;
 /// Paragraphs kept laid out on either side of the visible ones.
 const KEPT_PARAGRAPHS: usize = 50;
 
 pub struct Fonts {
-    pub body: TextFormat,
+    pub body: Face,
+    pub title: Face,
+    pub heading: Face,
     pub footer: TextFormat,
 }
 
@@ -55,8 +60,15 @@ impl Fonts {
                 .with_fallback(&fallback)
                 .with_line_spacing(LineSpacing::Uniform { height, baseline })
         };
+        let face = |size, line_height, weight| Face {
+            format: format(size, line_height).with_weight(weight),
+            size,
+            line_height,
+        };
         Ok(Self {
-            body: format(18.0, LINE_HEIGHT),
+            body: face(18.0, LINE_HEIGHT, FontWeight::NORMAL),
+            title: face(28.0, 38.0, FontWeight::BOLD),
+            heading: face(20.0, 27.0, FontWeight::BOLD),
             footer: format(14.0, 20.0)
                 .with_word_wrapping(WordWrapping::NoWrap)
                 .with_trimming(Trimming::Character),
@@ -86,11 +98,6 @@ pub struct Hit {
     pub caret: Caret,
 }
 
-struct Paragraph {
-    layout: TextLayout,
-    height: f32,
-}
-
 pub struct View {
     fonts: Fonts,
     size: Vector2,
@@ -113,10 +120,10 @@ impl View {
     }
 
     pub fn resize(&mut self, doc: &Document, size: Vector2, scale: f32) {
-        let column = self.column();
+        let room = (self.column(), self.margin());
         self.size = size;
         self.scale = scale;
-        if self.column() != column {
+        if (self.column(), self.margin()) != room {
             self.paragraphs.clear();
         }
         self.scroll_by(doc, 0.0);
@@ -152,17 +159,23 @@ impl View {
     fn left(&self) -> f32 {
         self.snap((self.size.x - self.column()) / 2.0)
     }
+    /// What heading marks may use left of the column. In a narrow window they stay in it.
+    fn margin(&self) -> f32 {
+        if self.narrow() {
+            0.0
+        } else {
+            self.left().min(WIDEST_MARGIN)
+        }
+    }
     pub fn text_area(&self) -> Rect {
         Rect::from_xywh(self.left(), self.top(), self.column(), self.size.y)
     }
 
     fn paragraph(&mut self, doc: &Document, line: usize) -> &Paragraph {
-        let column = self.column();
+        let (column, margin) = (self.column(), self.margin());
         self.paragraphs.entry(line).or_insert_with(|| {
             let text = String::from(doc.text().slice(doc.line_range(line)));
-            let layout = TextLayout::new(&text, &self.fonts.body, column, f32::MAX);
-            let height = layout.metrics().height.max(LINE_HEIGHT);
-            Paragraph { layout, height }
+            Paragraph::new(&text, &self.fonts, column, margin)
         })
     }
 
@@ -222,35 +235,22 @@ impl View {
         let line = text.char_to_line(caret.at);
         let byte = text.char_to_byte(caret.at) - text.line_to_byte(line);
         let column = self.column();
-        let layout = &self.paragraph(doc, line).layout;
-        let before = layout.text()[..byte].char_indices().next_back();
-        let bounds = match before {
-            Some((previous, _)) if caret.upstream => layout.caret_bounds(previous, true),
-            _ => layout.caret_bounds(byte, false),
-        };
+        let Vector2 { x, y } = self.paragraph(doc, line).caret(byte, caret.upstream);
         // Spaces at a wrap hang past the column. The caret does not.
-        let spot = Spot {
-            line,
-            y: bounds.top,
-        };
-        (spot, bounds.left.min(column))
+        (Spot { line, y }, x.min(column))
     }
 
     fn hit_spot(&mut self, doc: &Document, spot: Spot, x: f32) -> Hit {
-        let layout = &self.paragraph(doc, spot.line).layout;
-        let hit = layout.hit_test_point(Vector2 { x, y: spot.y });
-        let end = hit.text_range.end;
-        let upstream = hit.is_trailing_hit
-            && end < layout.text().len()
-            && layout.caret_bounds(end, false).top > hit.bounds.top;
+        let paragraph = self.paragraph(doc, spot.line);
+        let hit = paragraph.hit(Vector2 { x, y: spot.y });
         let start = doc.text().line_to_byte(spot.line);
         let char_at = |byte| doc.text().byte_to_char(start + byte);
         Hit {
-            chars: char_at(hit.text_range.start)..char_at(end),
-            inside: hit.is_inside,
+            chars: char_at(hit.range.start)..char_at(hit.range.end),
+            inside: hit.inside,
             caret: Caret {
-                at: char_at(hit.caret_position()),
-                upstream,
+                at: char_at(hit.caret),
+                upstream: hit.upstream,
             },
         }
     }
@@ -260,6 +260,15 @@ impl View {
         self.hit_spot(doc, spot, point.x - self.left())
     }
 
+    /// The line whose checkbox is at `point`.
+    pub fn checkbox_at(&mut self, doc: &Document, point: Vector2) -> Option<usize> {
+        let spot = self.walk(doc, self.scroll, point.y - self.top());
+        let x = point.x - self.left();
+        let area = self.paragraph(doc, spot.line).checkbox()?.area;
+        let near = area.left - 6.0 <= x && x < area.right + 6.0;
+        (near && area.top - 6.0 <= spot.y && spot.y < area.bottom + 6.0).then_some(spot.line)
+    }
+
     pub fn caret_x(&mut self, doc: &Document, caret: Caret) -> f32 {
         self.locate(doc, caret).1
     }
@@ -267,15 +276,48 @@ impl View {
     /// The caret `by` below another one, near `x`.
     pub fn caret_below(&mut self, doc: &Document, caret: Caret, by: f32, x: f32) -> Caret {
         let (mut spot, _) = self.locate(doc, caret);
-        spot.y += LINE_HEIGHT / 2.0;
+        spot.y += self.paragraph(doc, spot.line).line_height / 2.0;
         let spot = self.walk(doc, spot, by);
+        self.hit_spot(doc, spot, x).caret
+    }
+
+    /// The caret one visual line up or down, near `x`. Lines differ in height.
+    pub fn caret_in_next_line(
+        &mut self,
+        doc: &Document,
+        caret: Caret,
+        down: bool,
+        x: f32,
+    ) -> Caret {
+        let (from, _) = self.locate(doc, caret);
+        let last = doc.text().len_lines() - 1;
+        let paragraph = self.paragraph(doc, from.line);
+        let middle = from.y + paragraph.line_height / 2.0;
+        let within = if down {
+            paragraph.line_below(from.y)
+        } else {
+            paragraph.line_above(from.y)
+        };
+        let spot = match within {
+            Some(y) => Spot { y, ..from },
+            None if down && from.line < last => Spot {
+                line: from.line + 1,
+                y: 1.0,
+            },
+            None if !down && from.line > 0 => {
+                let line = from.line - 1;
+                let y = self.paragraph(doc, line).last_line();
+                Spot { line, y }
+            }
+            None => Spot { y: middle, ..from },
+        };
         self.hit_spot(doc, spot, x).caret
     }
 
     pub fn line_edge(&mut self, doc: &Document, caret: Caret, end: bool) -> Caret {
         let (mut spot, _) = self.locate(doc, caret);
-        spot.y += LINE_HEIGHT / 2.0;
-        self.hit_spot(doc, spot, if end { FAR_RIGHT } else { -1.0 })
+        spot.y += self.paragraph(doc, spot.line).line_height / 2.0;
+        self.hit_spot(doc, spot, if end { FAR_AWAY } else { -FAR_AWAY })
             .caret
     }
 
@@ -302,7 +344,8 @@ impl View {
     pub fn reveal(&mut self, doc: &Document, caret: Caret) -> bool {
         let (spot, _) = self.locate(doc, caret);
         let room_above = self.top() - CARET_MARGIN;
-        let room_below = self.size.y - CARET_MARGIN - LINE_HEIGHT - self.top();
+        let line_height = self.paragraph(doc, spot.line).line_height;
+        let room_below = self.size.y - CARET_MARGIN - line_height - self.top();
         let caret_at_top = self.walk(doc, spot, room_above);
         let caret_at_bottom = self.walk(doc, spot, -room_below);
         let mut scroll = self.scroll;
@@ -343,7 +386,7 @@ impl View {
         visible
     }
 
-    pub fn draw_text(&mut self, doc: &Document, mut draw: impl FnMut(Vector2, &TextLayout)) {
+    pub fn draw_text(&mut self, doc: &Document, mut draw: impl FnMut(Vector2, &Paragraph)) {
         let x = self.left();
         let visible = self.visible(doc);
         for &(line, top) in &visible {
@@ -351,7 +394,7 @@ impl View {
                 x,
                 y: self.snap(top),
             };
-            draw(origin, &self.paragraph(doc, line).layout);
+            draw(origin, self.paragraph(doc, line));
         }
         if let (Some((first, _)), Some((last, _))) = (visible.first(), visible.last()) {
             let kept = first.saturating_sub(KEPT_PARAGRAPHS)..=last + KEPT_PARAGRAPHS;
@@ -373,14 +416,14 @@ impl View {
             let start = text.line_to_byte(line);
             let byte = |at: usize| text.char_to_byte(at) - start;
             let covered = range.start.max(chars.start)..range.end.min(chars.end);
-            let layout = &self.paragraph(doc, line).layout;
+            let paragraph = self.paragraph(doc, line);
             if !covered.is_empty() {
-                let bounds = layout.range_bounds(byte(covered.start)..byte(covered.end));
+                let bounds = paragraph.rects(byte(covered.start)..byte(covered.end));
                 rects.extend(bounds.iter().map(|rect| rect.offset(left, top)));
             }
             if range.end > chars.end {
-                let mut newline = layout.caret_bounds(byte(chars.end), false);
-                newline.right += NEWLINE_WIDTH;
+                let Vector2 { x, y } = paragraph.caret(byte(chars.end), false);
+                let newline = Rect::from_xywh(x, y, NEWLINE_WIDTH, paragraph.line_height);
                 rects.push(newline.offset(left, top));
             }
         }
@@ -394,10 +437,12 @@ impl View {
             .visible(doc)
             .into_iter()
             .find(|(line, _)| *line == spot.line)?;
-        let left = self.snap(self.left() + x - CARET.x / 2.0);
-        let y = self.snap(self.snap(top) + spot.y + (LINE_HEIGHT - CARET.y) / 2.0);
-        let width = self.snap(CARET.x).max(1.0 / self.scale);
-        let rect = Rect::from_xywh(left, y, width, self.snap(CARET.y));
+        let paragraph = self.paragraph(doc, spot.line);
+        let (line_height, height) = (paragraph.line_height, paragraph.caret_height);
+        let left = self.snap(self.left() + x - CARET_WIDTH / 2.0);
+        let y = self.snap(self.snap(top) + spot.y + (line_height - height) / 2.0);
+        let width = self.snap(CARET_WIDTH).max(1.0 / self.scale);
+        let rect = Rect::from_xywh(left, y, width, self.snap(height));
         (rect.bottom > 0.0 && rect.top < self.size.y).then_some(rect)
     }
 

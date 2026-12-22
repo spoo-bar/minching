@@ -1,12 +1,20 @@
 use super::app::{App, Control, FOLDER_LINK};
 use super::frame::{self, BUTTONS};
+use super::paragraph::{Checkbox, Paragraph};
 use super::view::LINE_HEIGHT;
-use crate::theme::Rgb;
+use crate::theme::{Palette, Rgb};
+use std::ops::Range;
 use std::time::Instant;
 use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+use windows::Win32::Graphics::Direct2D::{ID2D1DeviceContext, ID2D1SolidColorBrush};
+use windows::Win32::Graphics::DirectWrite::{DWRITE_TEXT_RANGE, IDWriteTextLayout};
 use windows::Win32::Graphics::Dxgi::{DXGI_MWA_NO_ALT_ENTER, IDXGIFactory};
 use windows::core::{Interface, Result};
-use windows_canvas::{Brush, ColorF, DrawingSession, GpuDevice, Rect, SwapChain, Vector2};
+use windows_canvas::{
+    Brush, ColorF, DrawingSession, GpuDevice, Rect, RoundedRect, SwapChain, Vector2,
+};
+use windows_text::TextLayout;
 
 const PARAGRAPH_GAP: f32 = 14.0;
 
@@ -47,7 +55,7 @@ impl Painter {
             brush: &self.brush,
         };
         session.clear(color(app.palette.page, 1.0));
-        canvas.note(app);
+        canvas.note(app)?;
         let opacity = app.chrome.opacity(Instant::now());
         if opacity > 0.0 {
             canvas.buttons(app, opacity);
@@ -65,6 +73,23 @@ fn color(Rgb(r, g, b): Rgb, opacity: f32) -> ColorF {
     }
 }
 
+fn set_brush(
+    layout: &TextLayout,
+    range: &Range<usize>,
+    brush: &ID2D1SolidColorBrush,
+) -> Result<()> {
+    let units = |text: &str| text.encode_utf16().count() as u32;
+    let range = DWRITE_TEXT_RANGE {
+        startPosition: units(&layout.text()[..range.start]),
+        length: units(&layout.text()[range.clone()]),
+    };
+    unsafe {
+        layout
+            .as_interface::<IDWriteTextLayout>()
+            .SetDrawingEffect(brush, range)
+    }
+}
+
 struct Canvas<'a> {
     session: &'a DrawingSession<'a>,
     brush: &'a Brush,
@@ -76,7 +101,7 @@ impl Canvas<'_> {
         self.brush
     }
 
-    fn note(&self, app: &mut App) {
+    fn note(&self, app: &mut App) -> Result<()> {
         let palette = app.palette;
         let selection = app.selection().range();
         if !selection.is_empty() {
@@ -85,10 +110,15 @@ impl Canvas<'_> {
                     .fill_rect(&rect, self.paint(palette.selection, 1.0));
             }
         }
-        app.draw_text(|origin, layout| {
-            self.session
-                .draw_text_layout(origin, layout, self.paint(palette.text, 1.0));
+        let dim = self.dim_brush(palette.hint)?;
+        let mut drawn = Ok(());
+        app.draw_text(|origin, paragraph| {
+            let result = self.paragraph(origin, paragraph, palette, &dim);
+            if drawn.is_ok() {
+                drawn = result;
+            }
         });
+        drawn?;
         if let Some(composing) = app.composing() {
             for rect in app.range_rects(&composing) {
                 let y = rect.bottom - 5.0;
@@ -105,10 +135,70 @@ impl Canvas<'_> {
             self.session
                 .fill_rect(&rect, self.paint(palette.caret, 1.0));
         }
+        Ok(())
+    }
+
+    /// For parts of a layout. windows-canvas gives no access to its own brushes for that.
+    fn dim_brush(&self, rgb: Rgb) -> Result<ID2D1SolidColorBrush> {
+        let ColorF { r, g, b, a } = color(rgb, 1.0);
+        let context: &ID2D1DeviceContext = self.session.as_interface();
+        unsafe { context.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a }, None) }
+    }
+
+    fn paragraph(
+        &self,
+        origin: Vector2,
+        paragraph: &Paragraph,
+        palette: Palette,
+        dim: &ID2D1SolidColorBrush,
+    ) -> Result<()> {
+        let at = |x| Vector2 {
+            x: origin.x + x,
+            y: origin.y,
+        };
+        if let Some((x, symbols)) = paragraph.symbols() {
+            let ink = self.paint(palette.hint, 1.0);
+            self.session.draw_text_layout(at(x), symbols, ink);
+        }
+        if let Some(checkbox) = paragraph.checkbox() {
+            self.checkbox(origin, checkbox, palette);
+        }
+        for range in &paragraph.dimmed {
+            set_brush(&paragraph.body, range, dim)?;
+        }
+        let ink = self.paint(palette.text, 1.0);
+        let body = at(paragraph.body_x);
+        self.session.draw_text_layout(body, &paragraph.body, ink);
+        Ok(())
+    }
+
+    fn checkbox(&self, origin: Vector2, Checkbox { area, done, .. }: Checkbox, palette: Palette) {
+        const STROKE: f32 = 1.5;
+        let area = area.offset(origin.x, origin.y);
+        let edge = Rect::new(
+            area.left + STROKE / 2.0,
+            area.top + STROKE / 2.0,
+            area.right - STROKE / 2.0,
+            area.bottom - STROKE / 2.0,
+        );
+        let edge = RoundedRect::uniform(edge, 3.0);
+        let ink = self.paint(palette.hint, 1.0);
+        self.session.draw_rounded_rect(&edge, ink, STROKE);
+        if done {
+            self.session.fill_rounded_rect(&edge, ink);
+            let point = |x, y| Vector2 {
+                x: area.left + x,
+                y: area.top + y,
+            };
+            let tick = self.paint(palette.page, 1.0);
+            let corner = point(7.5, 12.2);
+            self.session.draw_line(point(4.5, 9.2), corner, tick, 2.0);
+            self.session.draw_line(corner, point(13.5, 5.8), tick, 2.0);
+        }
     }
 
     fn hints(&self, app: &App) {
-        let body = &app.view().fonts().body;
+        let body = &app.view().fonts().body.format;
         let mut area = app.view().text_area();
         let hint = self.paint(app.palette.hint, 1.0);
         self.session.draw_text("Start writing", body, &area, hint);

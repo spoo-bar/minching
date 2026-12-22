@@ -1,5 +1,6 @@
 use super::frame;
-use super::view::{Caret, Fonts, Hit, LINE_HEIGHT, View};
+use super::paragraph::Paragraph;
+use super::view::{Caret, Fonts, Hit, View};
 use super::watch::FolderWatch;
 use crate::autosave::{Autosaver, FileEvent};
 use crate::chrome::Chrome;
@@ -16,7 +17,6 @@ use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_canvas::{Rect, Vector2};
-use windows_text::TextLayout;
 
 pub const FOLDER_LINK: &str = "Choose another folder";
 
@@ -110,6 +110,7 @@ pub struct App {
     /// Where the mouse really is, because Windows also sends moves that are none.
     mouse: POINT,
     pointer_hidden: bool,
+    over_checkbox: bool,
     composing: Option<Range<usize>>,
     group_open: bool,
     note: Note,
@@ -147,6 +148,7 @@ impl App {
             drag: None,
             mouse,
             pointer_hidden: false,
+            over_checkbox: false,
             composing: None,
             group_open: false,
             note: Note::new(&note, folder),
@@ -200,7 +202,7 @@ impl App {
     pub fn range_rects(&mut self, range: &Range<usize>) -> Vec<Rect> {
         self.view.range_rects(&self.doc, range)
     }
-    pub fn draw_text(&mut self, draw: impl FnMut(Vector2, &TextLayout)) {
+    pub fn draw_text(&mut self, draw: impl FnMut(Vector2, &Paragraph)) {
         self.view.draw_text(&self.doc, draw);
     }
     pub fn hit(&mut self, point: Vector2) -> Hit {
@@ -390,15 +392,21 @@ impl App {
             Motion::End => doc.text().len_chars(),
             Motion::LineStart => return self.view.line_edge(doc, caret, false),
             Motion::LineEnd => return self.view.line_edge(doc, caret, true),
-            Motion::Up => return self.vertical(-LINE_HEIGHT),
-            Motion::Down => return self.vertical(LINE_HEIGHT),
+            Motion::Up => return self.next_line(false),
+            Motion::Down => return self.next_line(true),
             Motion::PageUp => return self.vertical(-self.view.page()),
             Motion::PageDown => return self.vertical(self.view.page()),
         };
         Caret {
-            at,
+            at: doc.outside_checkbox(at, at > caret.at),
             upstream: false,
         }
+    }
+
+    fn next_line(&mut self, down: bool) -> Caret {
+        let caret = self.caret();
+        let x = self.goal_x.unwrap_or(0.0);
+        self.view.caret_in_next_line(&self.doc, caret, down, x)
     }
 
     fn vertical(&mut self, by: f32) -> Caret {
@@ -416,6 +424,9 @@ impl App {
     }
 
     fn press(&mut self, at: Vector2, clicks: u32, extend: bool) {
+        if let Some(line) = self.view.checkbox_at(&self.doc, at) {
+            return self.tick(line);
+        }
         let caret = self.hit(at).caret;
         if extend {
             let anchor = self.selection().anchor;
@@ -433,6 +444,17 @@ impl App {
             );
             self.begin_drag(clicks, unit, at);
         }
+    }
+
+    /// Ticks the checkbox of `line`, or clears it. The caret and the scroll position stay.
+    fn tick(&mut self, line: usize) {
+        let before = self.doc.text().clone();
+        let Some(change) = self.doc.tick(line) else {
+            return;
+        };
+        let edit = self.text_changed(before, change);
+        self.saver.changed(edit.after.clone());
+        self.events.edits.push(edit);
     }
 
     fn begin_drag(&mut self, clicks: u32, origin: Range<usize>, last: Vector2) {
@@ -584,6 +606,14 @@ impl App {
         true
     }
 
+    /// Notes what the mouse is over in the client area.
+    pub fn point_at(&mut self, at: Vector2) {
+        let on_link = self.on_folder_link(at);
+        self.over_checkbox = !on_link && self.view.checkbox_at(&self.doc, at).is_some();
+        self.hover(on_link.then_some(Control::FolderLink));
+        self.set_pointer();
+    }
+
     pub fn hover(&mut self, control: Option<Control>) {
         if self.hovered != control {
             self.hovered = control;
@@ -601,6 +631,7 @@ impl App {
         let shape = match self.hovered {
             _ if self.pointer_hidden => None,
             Some(Control::FolderLink) => Some(IDC_HAND),
+            _ if self.over_checkbox => Some(IDC_HAND),
             _ => Some(IDC_IBEAM),
         };
         let cursor = shape.and_then(|shape| unsafe { LoadCursorW(None, shape) }.ok());

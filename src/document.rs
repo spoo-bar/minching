@@ -1,5 +1,6 @@
 //! The note's text, selection and undo history. Every offset is a char index into the rope.
 
+use crate::markdown::{Block, Line};
 use ropey::Rope;
 use std::borrow::Cow;
 use std::ops::Range;
@@ -53,6 +54,14 @@ pub struct Document {
     redo: Vec<Step>,
     run: Run,
     group: Option<(Rope, Selection)>,
+}
+
+struct Checkbox {
+    /// The symbols that it is drawn for, up to the body of the item.
+    chars: Range<usize>,
+    /// The character between the brackets.
+    state: usize,
+    done: bool,
 }
 
 struct Step {
@@ -162,11 +171,50 @@ impl Document {
         Some(change)
     }
 
-    /// Takes over a text that came from outside the window, as one undo step. The selection stays
-    /// with the text around it.
+    /// Takes over a text that came from outside the window.
     pub fn reload(&mut self, text: &str) -> Change {
+        self.exchange(Rope::from_str(text))
+    }
+    /// Ticks the checkbox of `line`, or clears it. `None` if the line has none.
+    pub fn tick(&mut self, line: usize) -> Option<Change> {
+        let checkbox = self.checkbox(line)?;
+        let mut text = self.text.clone();
+        text.remove(checkbox.state..=checkbox.state);
+        text.insert_char(checkbox.state, if checkbox.done { ' ' } else { 'x' });
+        Some(self.exchange(text))
+    }
+    /// Moves an offset out of the symbols that a checkbox hides, to the end or the start of them.
+    pub fn outside_checkbox(&self, at: usize, forward: bool) -> usize {
+        match self.checkbox(self.text.char_to_line(at)) {
+            Some(Checkbox { chars, .. }) if chars.start < at && at < chars.end => {
+                if forward {
+                    chars.end
+                } else {
+                    chars.start
+                }
+            }
+            _ => at,
+        }
+    }
+
+    fn checkbox(&self, line: usize) -> Option<Checkbox> {
+        let range = self.line_range(line);
+        let text = Cow::<str>::from(self.text.slice(range.clone()));
+        let parsed = Line::parse(&text);
+        let Block::Task(task) = parsed.block else {
+            return None;
+        };
+        // Only spaces, tabs and ASCII symbols come before the body, so here bytes are chars.
+        Some(Checkbox {
+            chars: range.start + task.start..range.start + parsed.body,
+            state: range.start + task.state,
+            done: task.done,
+        })
+    }
+    /// Shows `text` instead, as one undo step. The selection stays with the text around it.
+    fn exchange(&mut self, text: Rope) -> Change {
         self.end_group();
-        let mut old = Rope::from_str(text);
+        let mut old = text;
         let change = self.swap_text(&mut old);
         if old == self.text {
             return change;
@@ -455,6 +503,32 @@ mod tests {
         let steps = ["zero one two three", "one two three"];
         assert_eq!(undone(&mut document), steps);
         assert_eq!(document.selection(), Selection::caret(8));
+    }
+
+    #[test]
+    fn a_tick_changes_one_character_and_keeps_the_caret() {
+        let mut document = Document::new("ü\n  - [ ] milk\n[X] eggs\n- tea");
+        caret_at(&mut document, 14);
+        document.tick(1).unwrap();
+        assert_eq!(document.text(), "ü\n  - [x] milk\n[X] eggs\n- tea");
+        assert_eq!(document.selection(), Selection::caret(14));
+        document.tick(2).unwrap();
+        assert_eq!(document.text(), "ü\n  - [x] milk\n[ ] eggs\n- tea");
+        assert_eq!(document.tick(3), None);
+        document.undo();
+        document.undo();
+        assert_eq!(document.text(), "ü\n  - [ ] milk\n[X] eggs\n- tea");
+    }
+
+    #[test]
+    fn the_caret_passes_a_checkbox_in_one_step() {
+        let document = Document::new("a\n  - [ ] milk");
+        let (start, end) = (4, 10);
+        assert_eq!(document.outside_checkbox(start + 1, true), end);
+        assert_eq!(document.outside_checkbox(end - 1, false), start);
+        for at in [0, 2, start, end, end + 1] {
+            assert_eq!(document.outside_checkbox(at, true), at);
+        }
     }
 
     #[test]
