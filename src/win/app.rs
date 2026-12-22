@@ -7,9 +7,11 @@ use crate::autosave::{Autosaver, FileEvent};
 use crate::chrome::Chrome;
 use crate::document::{Change, Document, EditKind, Selection};
 use crate::library::{Librarian, Library};
-use crate::store::OpenNote;
+use crate::store::{self, OpenNote};
 use crate::theme::Palette;
 use ropey::Rope;
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
@@ -43,6 +45,8 @@ pub enum Choice {
     Stay,
     Open(PathBuf),
     Create(String),
+    /// The open note goes to the Recycle Bin.
+    Delete,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +116,8 @@ pub struct App {
     hwnd: HWND,
     /// The text that is edited now: the note, or the query while `search` holds the note.
     doc: Document,
+    /// The notes that were open before, so that undo works until the app closes.
+    earlier: HashMap<PathBuf, Document>,
     upstream: bool,
     goal_x: Option<f32>,
     view: View,
@@ -156,6 +162,7 @@ impl App {
         let mut app = Self {
             hwnd,
             doc: Document::new(&note.text),
+            earlier: HashMap::new(),
             upstream: false,
             goal_x: None,
             view: View::new(fonts),
@@ -733,14 +740,24 @@ impl App {
         }
         let same_folder = self.note.path.parent() == note.path.parent();
         (self.saver, self.file_events) = start_saver(self.hwnd, note);
+        let left = std::mem::replace(&mut self.note, Note::new(note, folder));
         self.watch = None;
         self.keep_watch();
-        self.note = Note::new(note, folder);
         self.save_error = None;
         self.edited_line = None;
         self.words = None;
         let before = self.doc.text().clone();
-        self.doc = Document::new(&note.text);
+        let doc = match self.earlier.remove(&note.path) {
+            Some(mut doc) => {
+                doc.reload(&note.text);
+                doc
+            }
+            None => Document::new(&note.text),
+        };
+        let doc = std::mem::replace(&mut self.doc, doc);
+        if left.exists {
+            self.earlier.insert(left.path, doc);
+        }
         let after = self.doc.text();
         let change = Change {
             start: 0,
@@ -760,6 +777,17 @@ impl App {
         }
         self.update_pin();
         self.go_to_end();
+    }
+
+    /// Where the open note is, if it has a file.
+    pub fn note_path(&self) -> Option<PathBuf> {
+        self.note.exists.then(|| self.note.path.clone())
+    }
+
+    /// Forgets a note that was deleted, after another one was opened.
+    pub fn forget(&mut self, path: &Path) {
+        self.earlier.remove(path);
+        self.library = self.library.as_ref().map(|library| library.without(path));
     }
 
     /// Reports that the window shows another text than `before`.
@@ -870,12 +898,14 @@ impl App {
     fn find_in_library(&mut self) {
         let query = String::from(self.doc.text());
         if let (Some(search), Some(library)) = (&mut self.search, &self.library) {
-            let library = if self.note.exists {
-                library.with_note(&self.note.path, search.parked.doc.text().into())
+            let (path, text) = (&self.note.path, search.parked.doc.text());
+            let (library, title) = if self.note.exists {
+                let title = store::title(path, text.lines().map(Cow::<str>::from));
+                (library.with_note(path, text.into()), Some(title))
             } else {
-                library.clone()
+                (library.clone(), None)
             };
-            search.find_again(library, query.trim());
+            search.find_again(library, title, query.trim());
         }
         self.redraw();
     }
@@ -908,6 +938,7 @@ impl App {
         match search.row(row.unwrap_or(search.selected()))? {
             Row::Note(found) => Some(self.choice(&found.note.path)),
             Row::Create(title) => Some(Choice::Create(title.clone())),
+            Row::Delete(_) => Some(Choice::Delete),
         }
     }
 

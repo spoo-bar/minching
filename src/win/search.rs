@@ -8,6 +8,8 @@ use windows_canvas::{Rect, Vector2};
 pub const ROW_PADDING: Vector2 = Vector2 { x: 16.0, y: 9.0 };
 pub const ROW_LINE: f32 = 30.0;
 const ROW_GAP: f32 = 2.0;
+/// Typing the start of this offers to delete the open note.
+const DELETE: &str = "delete this note";
 
 /// The note while its place on the screen is taken.
 pub struct Parked {
@@ -20,12 +22,16 @@ pub enum Row {
     Note(Found),
     /// Offers a new note with this title.
     Create(String),
+    /// Offers to delete the open note, which has this title.
+    Delete(String),
 }
 
 pub struct Search {
     pub parked: Parked,
     /// `None` until the notes have been read for the first time.
     pub library: Option<Library>,
+    /// `None` while the open note has no file.
+    open_title: Option<String>,
     rows: Vec<Row>,
     selected: usize,
     first_visible: usize,
@@ -46,6 +52,7 @@ impl Search {
         Self {
             parked,
             library: None,
+            open_title: None,
             rows: Vec::new(),
             selected: 0,
             first_visible: 0,
@@ -60,13 +67,21 @@ impl Search {
         let Some(library) = &self.library else { return };
         self.rows
             .extend(library.find(query).into_iter().map(Row::Note));
+        let command = query.to_lowercase();
+        if command.len() >= 3
+            && DELETE.starts_with(&command)
+            && let Some(title) = &self.open_title
+        {
+            self.rows.push(Row::Delete(title.clone()));
+        }
         if !query.is_empty() && library.titled(query).is_none() {
             self.rows.push(Row::Create(query.to_owned()));
         }
     }
 
     /// Searches other notes for the same query. A selection that the user made stays.
-    pub fn find_again(&mut self, library: Library, query: &str) {
+    pub fn find_again(&mut self, library: Library, open_title: Option<String>, query: &str) {
+        self.open_title = open_title;
         let chosen = match self.rows.get(self.selected) {
             Some(Row::Note(found)) if self.selected > 0 => Some(found.note.path.clone()),
             _ => None,

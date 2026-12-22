@@ -223,6 +223,10 @@ impl Canvas<'_> {
                     let date = system::local_date(found.note.modified);
                     (found.note.title.clone(), date.label(today))
                 }
+                Row::Delete(title) => {
+                    let label = format!("Delete \u{201c}{title}\u{201d}");
+                    (label, "To the Recycle Bin".into())
+                }
                 Row::Create(title) => {
                     let label = format!("Create \u{201c}{title}\u{201d}");
                     (label, "Ctrl Enter".into())
