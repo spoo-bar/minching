@@ -2,18 +2,20 @@
 //! Buttons are measured in DIPs, everything Windows asks about in physical pixels.
 
 use super::app::Control;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use std::sync::atomic::{AtomicIsize, Ordering};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
     ScreenToClient,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetClientRect, GetWindowPlacement, HTCAPTION, HTCLIENT, HTCLOSE, HTMAXBUTTON,
-    HTMINBUTTON, HTTOP, IsZoomed, MINMAXINFO, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CYSIZEFRAME,
-    SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPlacement, SetWindowPos, ShowWindow,
-    WINDOWPLACEMENT, WM_NCCALCSIZE, WM_NCHITTEST, WPF_RESTORETOMAXIMIZED,
+    CallWindowProcW, DefWindowProcW, GWLP_WNDPROC, GetClientRect, GetWindowLongPtrW,
+    GetWindowPlacement, HTCAPTION, HTCLIENT, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, IsZoomed,
+    MINMAXINFO, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CYSIZEFRAME, SW_SHOWMAXIMIZED,
+    SW_SHOWMINIMIZED, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, ShowWindow, WINDOWPLACEMENT,
+    WM_NCCALCSIZE, WM_NCHITTEST, WNDPROC, WPF_RESTORETOMAXIMIZED,
 };
 use windows::core::Result;
 use windows_canvas::{Rect, Vector2};
@@ -84,9 +86,41 @@ fn border(hwnd: HWND) -> i32 {
     }
 }
 
+/// Removes the title bar for good.
+///
+/// Windows asks for the frame's size inside other calls such as `SetWindowPos`, and
+/// windows-window does not pass on messages that arrive while it is handling another one. So
+/// this answers before windows-window sees the question.
+fn remove_title_bar(hwnd: HWND) {
+    static NEXT: AtomicIsize = AtomicIsize::new(0);
+
+    unsafe extern "system" fn procedure(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if message == WM_NCCALCSIZE
+            && let Some(result) = calc_size(hwnd, wparam, lparam)
+        {
+            return LRESULT(result);
+        }
+        // SAFETY: NEXT holds the procedure that every window of this class started with.
+        unsafe {
+            let next = std::mem::transmute::<isize, WNDPROC>(NEXT.load(Ordering::Relaxed));
+            CallWindowProcW(next, hwnd, message, wparam, lparam)
+        }
+    }
+
+    unsafe {
+        NEXT.store(GetWindowLongPtrW(hwnd, GWLP_WNDPROC), Ordering::Relaxed);
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, procedure as *const () as isize);
+    }
+}
+
 /// Answers `WM_NCCALCSIZE`: the standard frame at the sides and bottom, which also keeps the
 /// Windows 11 corners and shadow, and no title bar.
-pub fn calc_size(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+fn calc_size(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
     if wparam.0 == 0 {
         return None;
     }
@@ -153,7 +187,8 @@ pub fn limit_size(hwnd: HWND, lparam: LPARAM) {
 /// Shows the window where it was last time, or centred on the first launch.
 pub fn show(hwnd: HWND, placement: Option<Placement>) -> Result<()> {
     unsafe {
-        // Windows measured the frame before this window could answer WM_NCCALCSIZE.
+        remove_title_bar(hwnd);
+        // Windows measured the frame while the title bar was still there.
         let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
         SetWindowPos(hwnd, None, 0, 0, 0, 0, flags)?;
         let Some(placement) = placement else {

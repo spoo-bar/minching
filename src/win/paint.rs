@@ -4,7 +4,8 @@ use super::view::LINE_HEIGHT;
 use crate::theme::Rgb;
 use std::time::Instant;
 use windows::Win32::Foundation::HWND;
-use windows::core::Result;
+use windows::Win32::Graphics::Dxgi::{DXGI_MWA_NO_ALT_ENTER, IDXGIFactory};
+use windows::core::{Interface, Result};
 use windows_canvas::{Brush, ColorF, DrawingSession, GpuDevice, Rect, SwapChain, Vector2};
 
 const PARAGRAPH_GAP: f32 = 14.0;
@@ -21,6 +22,9 @@ impl Painter {
         // SAFETY: the shell drops its painter when the window is destroyed.
         let mut chain =
             unsafe { device.create_swap_chain_for_hwnd(hwnd.0, width.max(1), height.max(1))? };
+        // Otherwise Alt+Enter switches to exclusive full screen, which is meant for games.
+        let factory: IDXGIFactory = device.dxgi_factory().cast()?;
+        unsafe { factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER)? };
         let dpi = frame::scale(hwnd) * 96.0;
         chain.set_dpi(dpi, dpi);
         let brush = chain.create_solid_brush(ColorF::BLACK)?;

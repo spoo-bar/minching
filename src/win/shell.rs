@@ -451,7 +451,6 @@ impl Shell {
     pub fn on_message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
         let hwnd = self.hwnd;
         match message {
-            WM_NCCALCSIZE => return frame::calc_size(hwnd, wparam, lparam),
             WM_NCHITTEST => return Some(frame::hit_test(hwnd, wparam, lparam)),
             WM_GETMINMAXINFO => frame::limit_size(hwnd, lparam),
             WM_ERASEBKGND => return Some(1),
