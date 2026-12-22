@@ -12,7 +12,8 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_HOME};
 use windows::Win32::UI::TextServices::*;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, MSG, PM_REMOVE, PeekMessageW, PostMessageW, WM_CHAR, WM_KEYDOWN,
+    GetClientRect, GetWindowRect, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SendMessageW,
+    WM_CHAR, WM_DPICHANGED, WM_KEYDOWN,
 };
 use windows::core::{BOOL, Interface, Ref, Result, implement};
 
@@ -119,6 +120,34 @@ fn a_text_service_finds_the_caret_on_the_screen() {
         expected.contains(&moved),
         "9 letters moved the caret by {moved}"
     );
+}
+
+#[test]
+fn a_move_to_a_sharper_monitor_brings_no_title_bar() {
+    let editor = Editor::open("");
+    let window = editor.app.hwnd();
+    let mut suggested = RECT {
+        left: 40,
+        top: 40,
+        right: 940,
+        bottom: 640,
+    };
+    // 144 dots per inch in both directions, as at 150%.
+    let dpi = WPARAM(144 << 16 | 144);
+    let mut outer = RECT::default();
+    let mut client = POINT::default();
+    unsafe {
+        SendMessageW(
+            window,
+            WM_DPICHANGED,
+            Some(dpi),
+            Some(LPARAM(&raw mut suggested as isize)),
+        );
+        GetWindowRect(window, &mut outer).unwrap();
+        ClientToScreen(window, &mut client).unwrap();
+    }
+    assert_eq!(outer, suggested, "the window ignored its new size");
+    assert_eq!(client.y, outer.top, "a title bar is above the text");
 }
 
 struct Editor {

@@ -105,6 +105,16 @@ fn the_next_launch_continues_the_note_in_the_same_place() {
 }
 
 #[test]
+fn alt_enter_does_not_leave_the_desktop() {
+    let folders = Folders::new();
+    let session = Session::launch(&folders);
+    let before = session.rect();
+    session.press(&[VK_MENU, VK_RETURN]);
+    session.wait_until_idle();
+    assert_eq!(session.rect(), before, "the window went full screen");
+}
+
+#[test]
 fn a_second_start_shows_the_first_window_again() {
     let folders = Folders::new();
     let session = Session::launch(&folders);
