@@ -1,10 +1,12 @@
 use super::app::{App, Control, FOLDER_LINK};
 use super::frame::{self, BUTTONS};
 use super::paragraph::{Checkbox, Paragraph};
+use super::search::{ROW_LINE, ROW_PADDING, Row};
+use super::system;
 use super::view::LINE_HEIGHT;
 use crate::theme::{Palette, Rgb};
 use std::ops::Range;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::{ID2D1DeviceContext, ID2D1SolidColorBrush};
@@ -14,7 +16,7 @@ use windows::core::{Interface, Result};
 use windows_canvas::{
     Brush, ColorF, DrawingSession, GpuDevice, Rect, RoundedRect, SwapChain, Vector2,
 };
-use windows_text::TextLayout;
+use windows_text::{FontWeight, TextFormat, TextLayout};
 
 const PARAGRAPH_GAP: f32 = 14.0;
 
@@ -110,7 +112,7 @@ impl Canvas<'_> {
                     .fill_rect(&rect, self.paint(palette.selection, 1.0));
             }
         }
-        let dim = self.dim_brush(palette.hint)?;
+        let dim = self.new_brush(palette.hint)?;
         let mut drawn = Ok(());
         app.draw_text(|origin, paragraph| {
             let result = self.paragraph(origin, paragraph, palette, &dim);
@@ -126,7 +128,16 @@ impl Canvas<'_> {
                 self.session.fill_rect(&line, self.paint(palette.text, 1.0));
             }
         }
-        if app.text().len_chars() == 0 {
+        if app.searching() {
+            if app.text().len_chars() == 0 {
+                let view = app.view();
+                let ink = self.paint(palette.hint, 1.0);
+                let format = &view.fonts().query.format;
+                self.session
+                    .draw_text("Find or create", format, &view.text_area(), ink);
+            }
+            self.rows(app)?;
+        } else if app.text().len_chars() == 0 {
             self.hints(app);
         }
         if app.focused
@@ -139,7 +150,7 @@ impl Canvas<'_> {
     }
 
     /// For parts of a layout. windows-canvas gives no access to its own brushes for that.
-    fn dim_brush(&self, rgb: Rgb) -> Result<ID2D1SolidColorBrush> {
+    fn new_brush(&self, rgb: Rgb) -> Result<ID2D1SolidColorBrush> {
         let ColorF { r, g, b, a } = color(rgb, 1.0);
         let context: &ID2D1DeviceContext = self.session.as_interface();
         unsafe { context.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a }, None) }
@@ -195,6 +206,56 @@ impl Canvas<'_> {
             self.session.draw_line(point(4.5, 9.2), corner, tick, 2.0);
             self.session.draw_line(corner, point(13.5, 5.8), tick, 2.0);
         }
+    }
+
+    fn rows(&self, app: &mut App) -> Result<()> {
+        let palette = app.palette;
+        let fonts = app.view().fonts().clone();
+        let today = system::local_date(SystemTime::now());
+        for (row, rect, selected) in app.rows() {
+            if selected {
+                let ink = self.paint(palette.selection, 1.0);
+                self.session
+                    .fill_rounded_rect(&RoundedRect::uniform(rect, 6.0), ink);
+            }
+            let (label, note) = match row {
+                Row::Note(found) => {
+                    let date = system::local_date(found.note.modified);
+                    (found.note.title.clone(), date.label(today))
+                }
+                Row::Create(title) => {
+                    let label = format!("Create \u{201c}{title}\u{201d}");
+                    (label, "Ctrl Enter".into())
+                }
+            };
+            let left = rect.left + ROW_PADDING.x;
+            let right = rect.right - ROW_PADDING.x;
+            let top = rect.top + ROW_PADDING.y;
+            let note = TextLayout::new(&note, &fonts.date, right - left, ROW_LINE);
+            let note_x = right - note.metrics().width;
+            let ink = self.paint(palette.hint, 1.0);
+            self.session
+                .draw_text_layout(Vector2 { x: note_x, y: top }, &note, ink);
+            let room = (note_x - 24.0 - left).max(1.0);
+            let at = |line: f32| Vector2 {
+                x: left,
+                y: top + line * ROW_LINE,
+            };
+            let label = TextLayout::new(&label, &fonts.row, room, ROW_LINE);
+            let ink = self.paint(palette.text, 1.0);
+            self.session.draw_text_layout(at(0.0), &label, ink);
+
+            if let Row::Note(found) = row
+                && let Some(excerpt) = found.excerpt()
+            {
+                let mut text = TextLayout::new(&excerpt.text, &fonts.excerpt, room, ROW_LINE);
+                text.set_font_weight(excerpt.found.clone(), FontWeight::BOLD);
+                set_brush(&text, &excerpt.found, &self.new_brush(palette.text)?)?;
+                let ink = self.paint(palette.hint, 1.0);
+                self.session.draw_text_layout(at(1.0), &text, ink);
+            }
+        }
+        Ok(())
     }
 
     fn hints(&self, app: &App) {
@@ -255,13 +316,58 @@ impl Canvas<'_> {
                 line((0.0, 0.0), (10.0, 10.0));
                 line((10.0, 0.0), (0.0, 10.0));
             }
-            Control::FolderLink => {}
+            Control::FolderLink | Control::Row(_) => {}
+        }
+    }
+
+    /// Shows what keys do, on one line that starts where `place` puts a line of that width.
+    fn keys(
+        &self,
+        keys: &[(&str, &str)],
+        format: &TextFormat,
+        palette: Palette,
+        opacity: f32,
+        place: impl FnOnce(f32) -> Vector2,
+    ) {
+        const AFTER_KEY: f32 = 7.0;
+        const BETWEEN: f32 = 14.0;
+        let parts = keys.iter().flat_map(|&(key, action)| {
+            [
+                (key, palette.text, AFTER_KEY),
+                (action, palette.hint, BETWEEN),
+            ]
+        });
+        let parts: Vec<_> = parts
+            .map(|(text, ink, gap)| {
+                let layout = TextLayout::new(text, format, 1000.0, 20.0);
+                let width = layout.metrics().width;
+                (layout, ink, width, gap)
+            })
+            .collect();
+        let width: f32 = parts.iter().map(|(_, _, width, gap)| width + gap).sum();
+        let width = width - BETWEEN;
+        let mut at = place(width);
+        let behind = Rect::from_xywh(at.x - 8.0, at.y - 4.0, width + 16.0, 28.0);
+        self.session
+            .fill_rect(&behind, self.paint(palette.page, opacity));
+        for (layout, ink, width, gap) in &parts {
+            let ink = self.paint(*ink, opacity);
+            self.session.draw_text_layout(at, layout, ink);
+            at.x += width + gap;
         }
     }
 
     fn footer(&self, app: &mut App, opacity: f32) {
         let palette = app.palette;
         let offers_folder = app.offers_folder();
+        let format = app.view().fonts().footer.clone();
+        let size = app.view().size();
+        let y = size.y - 40.0;
+        if app.searching() && app.notice().is_none() {
+            let keys = [("Enter", "Open"), ("Esc", "Back to your note")];
+            self.keys(&keys, &format, palette, 1.0, |_| Vector2 { x: 28.0, y });
+            return;
+        }
         let (label, ink, opacity) = if let Some(notice) = app.notice() {
             (notice, palette.text, 1.0)
         } else if opacity == 0.0 {
@@ -292,6 +398,14 @@ impl Canvas<'_> {
             ..rect
         };
         self.session.draw_text(&label, font, &room, ink);
+        if opacity > 0.0 && app.notice().is_none() {
+            let least = rect.right + 24.0;
+            let keys = [("Ctrl K", "Find or create")];
+            self.keys(&keys, &format, palette, opacity, |width| Vector2 {
+                x: (size.x - 28.0 - width).max(least),
+                y,
+            });
+        }
         if offers_folder {
             let y = app.view().snap(rect.bottom - 3.0);
             let underline = Rect::from_xywh(rect.left, y, rect.width(), 1.0);

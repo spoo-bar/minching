@@ -2,6 +2,7 @@ mod app;
 mod frame;
 mod paint;
 mod paragraph;
+mod search;
 mod shell;
 mod system;
 mod tsf;
@@ -150,6 +151,10 @@ impl Minching {
     #[doc(hidden)]
     pub fn text_input(&self) -> Option<&TextInput> {
         self.shell.text_input()
+    }
+    #[doc(hidden)]
+    pub fn search(&self) {
+        self.shell.queue(Command::Search);
     }
     #[doc(hidden)]
     pub fn undo(&self) {

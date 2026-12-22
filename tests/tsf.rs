@@ -9,7 +9,7 @@ use tempfile::TempDir;
 use windows::Win32::Foundation::{LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_HOME};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_ESCAPE, VK_HOME};
 use windows::Win32::UI::TextServices::*;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowRect, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SendMessageW,
@@ -58,6 +58,21 @@ fn an_edit_by_the_app_ends_a_composition_first() {
     editor.undo();
     editor.undo();
     assert_eq!(editor.text(), "Name: ");
+}
+
+#[test]
+fn a_composition_works_in_the_search_too() {
+    let editor = Editor::open("Name: ");
+    editor.search();
+    assert_eq!(editor.text(), "");
+    let composition = editor.compose(&["k", "か", "仮名"]);
+    editor.edit(move |cookie| unsafe { composition.EndComposition(cookie) });
+    assert_eq!(editor.text(), "仮名");
+    editor.press(VK_ESCAPE);
+    assert_eq!(editor.text(), "Name: ");
+    let composition = editor.compose(&["仮"]);
+    editor.edit(move |cookie| unsafe { composition.EndComposition(cookie) });
+    assert_eq!(editor.text(), "Name: 仮");
 }
 
 #[test]
@@ -196,6 +211,11 @@ impl Editor {
 
     fn undo(&self) {
         self.app.undo();
+        self.run_main_loop();
+    }
+
+    fn search(&self) {
+        self.app.search();
         self.run_main_loop();
     }
 

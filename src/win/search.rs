@@ -1,0 +1,127 @@
+//! What is on the screen while searching: the query is edited like a note, and below it are rows.
+
+use super::view::View;
+use crate::document::Document;
+use crate::library::{Found, Library};
+use windows_canvas::{Rect, Vector2};
+
+pub const ROW_PADDING: Vector2 = Vector2 { x: 16.0, y: 9.0 };
+pub const ROW_LINE: f32 = 30.0;
+const ROW_GAP: f32 = 2.0;
+
+/// The note while its place on the screen is taken.
+pub struct Parked {
+    pub doc: Document,
+    pub view: View,
+    pub upstream: bool,
+}
+
+pub enum Row {
+    Note(Found),
+    /// Offers a new note with this title.
+    Create(String),
+}
+
+pub struct Search {
+    pub parked: Parked,
+    /// `None` until the notes have been read for the first time.
+    pub library: Option<Library>,
+    rows: Vec<Row>,
+    selected: usize,
+    first_visible: usize,
+}
+
+impl Row {
+    fn height(&self) -> f32 {
+        let lines = match self {
+            Self::Note(found) if found.has_excerpt() => 2.0,
+            _ => 1.0,
+        };
+        lines * ROW_LINE + 2.0 * ROW_PADDING.y
+    }
+}
+
+impl Search {
+    pub fn new(parked: Parked) -> Self {
+        Self {
+            parked,
+            library: None,
+            rows: Vec::new(),
+            selected: 0,
+            first_visible: 0,
+        }
+    }
+
+    /// Finds the rows for `query`, and selects the first one.
+    pub fn find(&mut self, query: &str) {
+        self.selected = 0;
+        self.first_visible = 0;
+        self.rows.clear();
+        let Some(library) = &self.library else { return };
+        self.rows
+            .extend(library.find(query).into_iter().map(Row::Note));
+        if !query.is_empty() && library.titled(query).is_none() {
+            self.rows.push(Row::Create(query.to_owned()));
+        }
+    }
+
+    /// Searches other notes for the same query. A selection that the user made stays.
+    pub fn find_again(&mut self, library: Library, query: &str) {
+        let chosen = match self.rows.get(self.selected) {
+            Some(Row::Note(found)) if self.selected > 0 => Some(found.note.path.clone()),
+            _ => None,
+        };
+        let first_visible = self.first_visible;
+        self.library = Some(library);
+        self.find(query);
+        let same = |row: &Row| matches!(row, Row::Note(found) if Some(&found.note.path) == chosen.as_ref());
+        if let Some(index) = self.rows.iter().position(same) {
+            self.selected = index;
+            self.first_visible = first_visible.min(index);
+        }
+    }
+
+    pub fn row(&self, index: usize) -> Option<&Row> {
+        self.rows.get(index)
+    }
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
+    pub fn select(&mut self, index: usize) {
+        self.selected = index.min(self.rows.len().saturating_sub(1));
+    }
+
+    /// Selects the row above or below, and scrolls to it.
+    pub fn step(&mut self, down: bool, area: Rect) {
+        self.select(if down {
+            self.selected + 1
+        } else {
+            self.selected.saturating_sub(1)
+        });
+        self.first_visible = self.first_visible.min(self.selected);
+        while self.first_visible < self.selected
+            && self.visible(area).all(|(index, _)| index != self.selected)
+        {
+            self.first_visible += 1;
+        }
+    }
+
+    pub fn scroll(&mut self, down: bool, area: Rect) {
+        if !down {
+            self.first_visible = self.first_visible.saturating_sub(1);
+        } else if self.visible(area).last().map(|(index, _)| index + 1) < Some(self.rows.len()) {
+            self.first_visible += 1;
+        }
+    }
+
+    /// The rows that fit into `area`, and where they are.
+    pub fn visible(&self, area: Rect) -> impl Iterator<Item = (usize, Rect)> {
+        let mut top = area.top;
+        let rows = self.rows.iter().enumerate().skip(self.first_visible);
+        rows.map_while(move |(index, row)| {
+            let rect = Rect::from_xywh(area.left, top, area.width(), row.height());
+            top = rect.bottom + ROW_GAP;
+            (rect.bottom <= area.bottom).then_some((index, rect))
+        })
+    }
+}

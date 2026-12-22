@@ -1,13 +1,15 @@
+use crate::library::Date;
 use crate::theme::{AccentShades, Mode, Rgb};
 use std::ffi::OsString;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::UI::ViewManagement::{UIColorType, UISettings};
 use windows::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, WPARAM,
+    ERROR_ALREADY_EXISTS, FILETIME, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM,
+    SYSTEMTIME, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
@@ -21,6 +23,7 @@ use windows::Win32::System::Memory::{
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::Performance::QueryPerformanceCounter;
 use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::UI::Shell::{
     FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, KF_FLAG_DONT_VERIFY,
     SHGetKnownFolderPath, SIGDN_FILESYSPATH,
@@ -115,6 +118,30 @@ pub fn confirm_close(owner: HWND, reason: &str) -> bool {
 pub fn show_start_error(error: &Error) {
     let text = HSTRING::from(format!("Minching could not start: {}", error.message()));
     unsafe { MessageBoxW(None, &text, w!("Minching"), MB_OK | MB_ICONERROR) };
+}
+
+/// The day on the user's calendar.
+pub fn local_date(time: SystemTime) -> Date {
+    // Windows counts in steps of 100 ns from 1601.
+    const UNIX_EPOCH_IN_TICKS: u64 = 116_444_736_000_000_000;
+    let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let ticks = (since.as_nanos() / 100) as u64 + UNIX_EPOCH_IN_TICKS;
+    let ticks = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    unsafe {
+        let _ = FileTimeToSystemTime(&ticks, &mut utc);
+        if SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).is_err() {
+            local = utc;
+        }
+    }
+    Date {
+        year: local.wYear.into(),
+        month: local.wMonth as u8,
+        day: local.wDay as u8,
+    }
 }
 
 /// Text in memory ends its lines with \n only.

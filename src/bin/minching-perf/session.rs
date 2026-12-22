@@ -12,7 +12,7 @@ use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerforma
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
-    MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_RETURN,
+    MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_K, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowThreadProcessId, SW_HIDE, SW_SHOW, SetForegroundWindow,
@@ -35,36 +35,77 @@ pub struct Latency {
     pub composed: f64,
 }
 
-pub struct Scratch(PathBuf);
+pub struct Scratch {
+    dir: PathBuf,
+    /// How many notes there are besides the open one.
+    others: usize,
+}
 
 impl Scratch {
     pub fn new() -> Self {
-        let name = format!("minching-perf-{}", std::process::id());
-        Self(std::env::temp_dir().join(name))
+        Self::with_notes(0)
+    }
+    pub fn with_notes(others: usize) -> Self {
+        let name = format!("minching-perf-{}-{others}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        Self { dir, others }
     }
     fn state(&self) -> PathBuf {
-        self.0.join("state")
+        self.dir.join("state")
     }
     fn notes(&self) -> PathBuf {
-        self.0.join("notes")
+        self.dir.join("notes")
     }
     fn note(&self) -> PathBuf {
         self.notes().join("Note.md")
     }
     fn reset(&self) -> Result<()> {
-        if self.0.exists() {
-            fs::remove_dir_all(&self.0)?;
+        if self.dir.exists() {
+            fs::remove_dir_all(&self.dir)?;
         }
         fs::create_dir_all(self.state())?;
         fs::create_dir_all(self.notes())?;
+        for number in 0..self.others {
+            let path = self.notes().join(format!("Notiz {number}.md"));
+            fs::write(path, other_note(number))?;
+        }
         fs::write(self.note(), NOTE)?;
         Ok(())
     }
 }
 
+/// About 2 KB of text that differs from note to note.
+fn other_note(number: usize) -> String {
+    const WORDS: [&str; 16] = [
+        "Brot",
+        "morgen",
+        "Bibliothek",
+        "the",
+        "garden",
+        "Käse",
+        "und",
+        "shelf",
+        "library",
+        "Tee",
+        "Anna",
+        "bike",
+        "über",
+        "winter",
+        "plan",
+        "ruhig",
+    ];
+    let mut state = number as u32 + 1;
+    let words = (0..330).map(|_| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        WORDS[(state >> 28) as usize]
+    });
+    let text = Vec::from_iter(words).join(" ");
+    format!("# Notiz {number}\n\n{text}\n")
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -72,6 +113,7 @@ enum Trace {
     Window(HWND),
     Frame { presented: i64, composed: i64 },
     Ready,
+    Library(usize),
 }
 
 // An HWND is a number that any thread may hold.
@@ -153,6 +195,22 @@ impl<'a> Session<'a> {
                 Ok(latency)
             })
             .collect()
+    }
+
+    /// Opens the search once all notes are read, types `text`, and returns the latency of each
+    /// key.
+    pub fn search(&self, text: &str) -> Result<Vec<Latency>> {
+        let all = |line| match line {
+            Trace::Library(count) if count == self.scratch.others + 1 => Some(()),
+            _ => None,
+        };
+        // Reading thousands of notes for the first time takes a while.
+        self.wait_within(Duration::from_secs(60), "that it read all notes", all)?;
+        self.bring_to_front()?;
+        self.wait_until_idle()?;
+        press_keys(&[VK_CONTROL, VK_K])?;
+        self.wait("that it looked for changed notes", all)?;
+        self.type_keys(text)
     }
 
     /// Hides the window and measures how long it takes to come back.
@@ -238,8 +296,17 @@ impl<'a> Session<'a> {
         Err(format!("Minching was still drawing after {PATIENCE:?}, so it is never idle").into())
     }
 
-    fn wait<T>(&self, awaited: &str, mut wanted: impl FnMut(Trace) -> Option<T>) -> Result<T> {
-        let deadline = Instant::now() + PATIENCE;
+    fn wait<T>(&self, awaited: &str, wanted: impl FnMut(Trace) -> Option<T>) -> Result<T> {
+        self.wait_within(PATIENCE, awaited, wanted)
+    }
+
+    fn wait_within<T>(
+        &self,
+        patience: Duration,
+        awaited: &str,
+        mut wanted: impl FnMut(Trace) -> Option<T>,
+    ) -> Result<T> {
+        let deadline = Instant::now() + patience;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.trace.recv_timeout(left) {
@@ -249,7 +316,7 @@ impl<'a> Session<'a> {
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    return Err(format!("Minching did not report {awaited} in {PATIENCE:?}").into());
+                    return Err(format!("Minching did not report {awaited} in {patience:?}").into());
                 }
                 Err(RecvTimeoutError::Disconnected) => return Err(ended(awaited)),
             }
@@ -300,6 +367,7 @@ fn parse(line: &str) -> Option<Trace> {
             composed: composed.parse().ok()?,
         }),
         ["ready"] => Some(Trace::Ready),
+        ["library", count] => Some(Trace::Library(count.parse().ok()?)),
         _ => None,
     }
 }
@@ -311,19 +379,26 @@ fn press(c: char) -> Result<()> {
     } else {
         VIRTUAL_KEY(u16::try_from(c.to_ascii_uppercase())?)
     };
-    let scan = unsafe { MapVirtualKeyW(key.0.into(), MAPVK_VK_TO_VSC) } as u16;
-    let events = [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP].map(|flags| INPUT {
+    press_keys(&[key])
+}
+
+/// Holds the keys down in this order, then lets go of them.
+fn press_keys(keys: &[VIRTUAL_KEY]) -> Result<()> {
+    let event = |key: &VIRTUAL_KEY, flags| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
-                wVk: key,
-                wScan: scan,
+                wVk: *key,
+                wScan: unsafe { MapVirtualKeyW(key.0.into(), MAPVK_VK_TO_VSC) } as u16,
                 dwFlags: flags,
                 time: 0,
                 dwExtraInfo: 0,
             },
         },
-    });
+    };
+    let down = keys.iter().map(|key| event(key, KEYBD_EVENT_FLAGS(0)));
+    let up = keys.iter().rev().map(|key| event(key, KEYEVENTF_KEYUP));
+    let events = Vec::from_iter(down.chain(up));
     let sent = unsafe { SendInput(&events, size_of::<INPUT>() as i32) };
     if sent as usize != events.len() {
         return Err("Windows refused the simulated key press".into());

@@ -119,7 +119,8 @@ impl Autosaver {
         self.send(Message::Accepted { format, version });
         Some(text)
     }
-    /// Saves anything outstanding now, names the file, and waits for the result of the save.
+    /// Saves anything outstanding now, names the file, updates the links to it, and waits
+    /// for the result of the save.
     pub fn flush(&self) -> io::Result<()> {
         let (reply, result) = mpsc::channel();
         self.send(Message::Flush(reply));
@@ -332,6 +333,8 @@ fn run(inbox: &Receiver<Message>, mut file: NoteFile<impl Fn(FileEvent)>) {
             file.name();
         }
         if let Some(reply) = reply {
+            // Whoever waits may read another note next, so its links must be up to date.
+            file.links = LinkUpdates::default();
             let _ = reply.send(result);
         }
         if ended {

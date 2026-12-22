@@ -16,6 +16,7 @@ minching-perf [--app PATH] [--baseline PATH] [--runs N] [--cold]
   --cold           measure one single launch, for use right after a restart";
 
 const TYPED: &str = "the quick brown\nfox jumps";
+const SEARCHED: &str = "bibliothek morgen";
 const HARD_LIMIT: f64 = 1000.0;
 
 struct Options {
@@ -123,6 +124,8 @@ fn measure_warm(options: &Options) -> Result<bool> {
         }
     }
 
+    let searches = measure_search(&options.app)?;
+
     let new = &runs[0];
     print_header();
     let first_frames: Vec<_> = new.iter().map(|run| run.first_frame).collect();
@@ -132,6 +135,7 @@ fn measure_warm(options: &Options) -> Result<bool> {
         print_row("P1", "launch to first frame", 150.0, &first_frames),
         print_row("P3*", "hidden window to visible", 30.0, &shows),
         print_row("P4", "key press to screen", 16.0, &keys),
+        print_row("P5", "key press in search, 5,000 notes", 50.0, &searches),
     ];
     println!(
         "\n\\* A stand-in: it hides and shows the window from outside. The hotkey and the tray that \
@@ -163,9 +167,14 @@ fn measure_run(app: &Path, scratch: &Scratch) -> Result<Run> {
     })
 }
 
+fn measure_search(app: &Path) -> Result<Vec<Latency>> {
+    let scratch = Scratch::with_notes(4_999);
+    Session::launch(app, &scratch)?.search(SEARCHED)
+}
+
 fn print_header() {
     println!(
-        "| {:<4} | {:<28} | {:>5} | {:>9} | {:>9} | {:>9} | {:<6} | {:>16} |",
+        "| {:<4} | {:<32} | {:>5} | {:>9} | {:>9} | {:>9} | {:<6} | {:>16} |",
         "", "All times in ms", "count", "median", "p95", "target", "met", "median presented"
     );
     println!("|---|---|---:|---:|---:|---:|---|---:|");
@@ -184,7 +193,7 @@ fn print_row(id: &str, what: &str, target: f64, latencies: &[Latency]) -> bool {
         "yes"
     };
     println!(
-        "| {id:<4} | {what:<28} | {:>5} | {on_screen:>9.1} | {:>9.1} | {target:>9.0} | {met:<6} | {:>16.1} |",
+        "| {id:<4} | {what:<32} | {:>5} | {on_screen:>9.1} | {:>9.1} | {target:>9.0} | {met:<6} | {:>16.1} |",
         latencies.len(),
         p95(&composed),
         median(&presented),

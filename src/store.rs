@@ -80,6 +80,30 @@ pub fn open_last_note(dir: &Path, last: Option<&str>) -> io::Result<OpenNote> {
     })
 }
 
+pub fn open_path(path: &Path) -> io::Result<OpenNote> {
+    let contents = decode(read_patiently(path)?)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "it is not readable text"))?;
+    Ok(OpenNote {
+        path: path.to_owned(),
+        text: contents.text,
+        format: contents.format,
+        version: Some(contents.version),
+        skipped: None,
+    })
+}
+
+/// Makes a file for a new note with this title, and opens it.
+pub fn create(dir: &Path, title: &str) -> io::Result<OpenNote> {
+    let text = format!("# {title}\n");
+    let stem = stem_for(title).unwrap_or_else(|| "Note".into());
+    for path in numbered(dir, &stem) {
+        if Draft::write(&path, |file| file.write_all(text.as_bytes()))?.keep_existing()? {
+            return open_path(&path);
+        }
+    }
+    unreachable!("there is always another name")
+}
+
 fn newest_note(dir: &Path) -> Option<PathBuf> {
     let newest = notes(dir).ok()?.max_by_key(|note| {
         let changed = note.metadata().and_then(|metadata| metadata.modified());
@@ -88,12 +112,15 @@ fn newest_note(dir: &Path) -> Option<PathBuf> {
     newest.map(|note| note.path())
 }
 
-fn notes(dir: &Path) -> io::Result<impl Iterator<Item = fs::DirEntry>> {
+pub(crate) fn notes(dir: &Path) -> io::Result<impl Iterator<Item = fs::DirEntry>> {
     let is_note = |entry: &fs::DirEntry| {
         let path = entry.path();
         path.extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
-            && path.is_file()
+            // Asking the file itself takes a while for thousands of notes.
+            && entry
+                .file_type()
+                .is_ok_and(|kind| kind.is_file() || kind.is_symlink() && path.is_file())
     };
     Ok(fs::read_dir(dir)?.filter_map(Result::ok).filter(is_note))
 }
@@ -774,6 +801,19 @@ mod tests {
         }
         assert_eq!(stem_for(" ?.. "), None);
         assert_eq!(stem_for(&"ü".repeat(300)).unwrap().chars().count(), 100);
+    }
+
+    #[test]
+    fn a_created_note_has_its_title_and_replaces_nothing() {
+        let dir = tempdir().unwrap();
+        let folder = dir.path().join("Notes");
+        let note = create(&folder, "Tea: green").unwrap();
+        assert_eq!(note.path, folder.join("Tea green.md"));
+        assert_eq!(note.text, "# Tea: green\n");
+        let second = create(&folder, "Tea? green").unwrap();
+        assert_eq!(second.path, folder.join("Tea green 2.md"));
+        assert_eq!(read(&note.path), "# Tea: green\n");
+        assert_eq!(create(&folder, "?").unwrap().path, folder.join("Note.md"));
     }
 
     #[test]

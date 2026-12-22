@@ -3,7 +3,8 @@
 //! active. That gives edits, dialogs and notifications a place where nothing can re-enter.
 
 use super::app::{
-    Action, App, Control, Motion, Postbox, TIMER_CHROME, WM_FILE_EVENT, WM_FOLDER_CHANGED,
+    Action, App, Choice, Control, Motion, Postbox, TIMER_CHROME, WM_FILE_EVENT, WM_FOLDER_CHANGED,
+    WM_LIBRARY,
 };
 use super::frame;
 use super::paint::Painter;
@@ -45,6 +46,15 @@ pub enum Command {
     ChooseFolder,
     ComeForward,
     TakeFileEvents,
+    /// The Enter key without Ctrl.
+    Enter,
+    Search,
+    /// The Escape key.
+    Back,
+    /// Follows a row of the search.
+    Choose(usize),
+    /// Creates a note with the query as its title.
+    CreateNote,
     FinishStart,
     Close,
 }
@@ -230,15 +240,67 @@ impl Shell {
                 let _ = SetForegroundWindow(self.hwnd);
             },
             Command::TakeFileEvents => self.take_file_events(),
+            Command::Enter => match self.with(|app| (app.searching(), app.choose(None))) {
+                Some((true, choice)) => self.follow(choice),
+                _ => self.act(Action::Insert("\n".into(), EditKind::Discrete)),
+            },
+            Command::Search => {
+                self.end_composition();
+                self.with(App::open_search);
+            }
+            Command::Back => {
+                self.end_composition();
+                self.with(App::close_search);
+            }
+            Command::Choose(row) => self.follow(self.with(|app| app.choose(Some(row))).flatten()),
+            Command::CreateNote => self.follow(self.with(|app| app.choose_new()).flatten()),
             Command::FinishStart => self.finish_start(),
             Command::Close => self.close(),
         }
     }
 
-    fn act(&self, action: Action) {
+    fn end_composition(&self) {
         if let Some(input) = self.text_input() {
             input.end_composition();
         }
+    }
+
+    fn follow(&self, choice: Option<Choice>) {
+        let Some(choice) = choice else { return };
+        self.end_composition();
+        if let Choice::Stay = choice {
+            self.with(App::close_search);
+            return;
+        }
+        // The note stays open if it cannot be saved, and the footer then says why.
+        let saved = self.with(|app| app.flush().is_ok());
+        self.take_file_events();
+        if saved != Some(true) {
+            return;
+        }
+        let (opened, is_new) = match choice {
+            Choice::Create(title) => {
+                let dir = self.places.borrow().notes_dir();
+                (store::create(&dir, &title), true)
+            }
+            Choice::Open(path) => (store::open_path(&path), false),
+            Choice::Stay => return,
+        };
+        self.with(|app| match opened {
+            Ok(note) => {
+                let folder = app.folder().to_owned();
+                app.open_note(&note, folder);
+                if !is_new {
+                    app.go_to_start();
+                }
+            }
+            Err(error) => app.set_notice(format!("Not opened: {error}")),
+        });
+        self.remember_note();
+    }
+
+    fn act(&self, action: Action) {
+        self.end_composition();
         self.with(|app| app.act(action));
     }
 
@@ -311,7 +373,10 @@ impl Shell {
         if let Ok(input) = TextInput::activate(self) {
             let _ = self.text_input.set(input);
         }
-        self.with(App::keep_watch);
+        self.with(|app| {
+            app.keep_watch();
+            app.read_library();
+        });
         let window = Postbox(self.hwnd);
         let _ = self
             .colors
@@ -560,6 +625,12 @@ impl Shell {
             WM_FOLDER_CHANGED => {
                 self.with(|app| app.look());
             }
+            WM_LIBRARY => {
+                let count = self.with(App::take_library).flatten();
+                if let (Some(count), Some(trace)) = (count, &self.trace) {
+                    trace.line(format_args!("library {count}"));
+                }
+            }
             WM_COLORS => self.colors_changed(),
             WM_SETTINGCHANGE => {
                 self.colors_changed();
@@ -622,7 +693,7 @@ impl Shell {
             return;
         };
         let kind = match char {
-            '\r' if !is_down(VK_CONTROL) => EditKind::Discrete,
+            '\r' if !is_down(VK_CONTROL) => return self.queue(Command::Enter),
             '\t' if !is_down(VK_CONTROL) => EditKind::Typing,
             _ if char.is_control() => return,
             _ => EditKind::Typing,
@@ -654,6 +725,10 @@ impl Shell {
         let at = frame::to_client_dips(self.hwnd, screen);
         if self.with(|app| app.on_folder_link(at)) == Some(true) {
             self.pressed.set(Some(Control::FolderLink));
+            return;
+        }
+        if let Some(Some(row)) = self.with(|app| app.row_at(at)) {
+            self.pressed.set(Some(Control::Row(row)));
             return;
         }
         let clicks = self.count_click(screen);
@@ -694,6 +769,11 @@ impl Shell {
         let on_link = self.with(|app| app.on_folder_link(at)) == Some(true);
         if pressed == Some(Control::FolderLink) && on_link {
             self.queue(Command::ChooseFolder);
+        }
+        if let Some(Control::Row(row)) = pressed
+            && self.with(|app| app.row_at(at)) == Some(Some(row))
+        {
+            self.queue(Command::Choose(row));
         }
     }
 
@@ -741,7 +821,7 @@ impl Shell {
             Control::Maximize if unsafe { IsZoomed(self.hwnd) }.as_bool() => SC_RESTORE,
             Control::Maximize => SC_MAXIMIZE,
             Control::Close => SC_CLOSE,
-            Control::FolderLink => return,
+            Control::FolderLink | Control::Row(_) => return,
         };
         let command = WPARAM(command as usize);
         let _ = unsafe { PostMessageW(Some(self.hwnd), WM_SYSCOMMAND, command, LPARAM(0)) };
@@ -785,6 +865,9 @@ fn key_command(key: WPARAM) -> Option<Command> {
         (VK_DELETE, false, true) | (VK_X, true, false) => Command::Cut,
         (VK_INSERT, true, false) | (VK_C, true, false) => Command::Copy,
         (VK_INSERT, false, true) | (VK_V, true, false) => Command::Paste,
+        (VK_K, true, false) => Command::Search,
+        (VK_ESCAPE, false, false) => Command::Back,
+        (VK_RETURN, true, false) => Command::CreateNote,
         (VK_A, true, false) => Command::Act(Action::SelectAll),
         (VK_Z, true, false) => Command::Act(Action::Undo),
         (VK_Z, true, true) | (VK_Y, true, false) => Command::Act(Action::Redo),

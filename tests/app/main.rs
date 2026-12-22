@@ -158,6 +158,136 @@ fn closing_names_the_file_too() {
     folders.expect_file("Todo today!.md", "# Todo: today!", Duration::ZERO);
 }
 
+fn folder_with(notes: &[(&str, &str)]) -> Folders {
+    let folders = Folders::new();
+    fs::create_dir(folders.notes()).unwrap();
+    for (name, text) in notes {
+        fs::write(folders.notes().join(name), text).unwrap();
+        // The last one is the newest, so it opens first.
+        thread::sleep(Duration::from_millis(20));
+    }
+    folders
+}
+
+fn open_search(session: &Session, query: &str) {
+    session.press(&[VK_CONTROL, VK_K]);
+    session.type_text(query);
+}
+
+#[test]
+fn search_opens_a_note_by_its_text() {
+    let folders = folder_with(&[("Bread.md", "# Bread\nRye FLOUR"), ("Tea.md", "# Tea")]);
+    let session = Session::launch(&folders);
+    session.expect_line("library 2");
+    session.type_text("!");
+    open_search(&session, "flour");
+    session.press(&[VK_RETURN]);
+    session.type_text(">");
+    folders.expect_file("Bread.md", "># Bread\nRye FLOUR", PATIENCE);
+    folders.expect_file("Tea!.md", "# Tea!", PATIENCE);
+}
+
+#[test]
+fn escape_returns_to_the_same_place() {
+    let folders = Folders::with_note("one two");
+    let session = Session::launch(&folders);
+    session.expect_line("library 1");
+    session.press(&[VK_CONTROL, VK_LEFT]);
+    open_search(&session, "anything");
+    session.press(&[VK_ESCAPE]);
+    session.type_text("and ");
+    folders.expect_note("one and two", PATIENCE);
+    // What was just typed is found too, and Enter then goes back to it.
+    open_search(&session, "one and");
+    session.press(&[VK_RETURN]);
+    session.type_text("a half ");
+    folders.expect_note("one and a half two", PATIENCE);
+}
+
+#[test]
+fn search_creates_a_note() {
+    let folders = Folders::with_note("one");
+    let session = Session::launch(&folders);
+    session.expect_line("library 1");
+    open_search(&session, "Ideas: new");
+    session.press(&[VK_CONTROL, VK_RETURN]);
+    session.type_text("first");
+    folders.expect_file("Ideas new.md", "# Ideas: new\nfirst", PATIENCE);
+    // A note with this title exists now, so Ctrl+Enter opens it.
+    open_search(&session, "NOTE");
+    session.press(&[VK_CONTROL, VK_RETURN]);
+    session.type_text("zero ");
+    folders.expect_note("zero one", PATIENCE);
+    open_search(&session, "ideas: new");
+    session.press(&[VK_CONTROL, VK_RETURN]);
+    session.press(&[VK_CONTROL, VK_END]);
+    session.type_text("!");
+    folders.expect_file("Ideas new.md", "# Ideas: new\nfirst!", PATIENCE);
+    let files = fs::read_dir(folders.notes()).unwrap().count();
+    assert_eq!(files, 2);
+}
+
+#[test]
+fn a_click_and_the_arrow_keys_choose_a_row() {
+    let folders = folder_with(&[("C.md", "c"), ("B.md", "b"), ("A.md", "a")]);
+    let session = Session::launch(&folders);
+    session.expect_line("library 3");
+    open_search(&session, "");
+    let (left, top) = column(session.client_width());
+    let second_row = top + 38.0 + 26.0 + 50.0 + 24.0;
+    session.click(left + 100.0, second_row);
+    session.type_text("1");
+    folders.expect_file("B.md", "1b", PATIENCE);
+
+    session.wait_until_idle();
+    open_search(&session, "");
+    session.expect_line("library 3");
+    for key in [VK_DOWN, VK_DOWN, VK_DOWN, VK_DOWN, VK_UP] {
+        session.press(&[key]);
+    }
+    session.press(&[VK_RETURN]);
+    session.type_text("2");
+    folders.expect_file("A.md", "2a", PATIENCE);
+}
+
+#[test]
+fn search_replaces_the_note_on_the_screen() {
+    let folders = folder_with(&[("Bread.md", "# Bread\nsome tea"), ("Tea.md", "# Tea\nx")]);
+    let session = Session::launch(&folders);
+    session.expect_line("library 2");
+    open_search(&session, "");
+    Shot::take(&session, "search-empty");
+    session.type_text("tea");
+    let shot = Shot::take(&session, "search");
+    check_only_text(&session, &shot);
+    let page = page_color(&session);
+    let (left, top) = column(shot.size().0);
+    let row = |top: f32, height: f32| Area {
+        left: left + 2.0,
+        top,
+        right: left + 618.0,
+        bottom: top + height,
+    };
+    let first = top + 38.0 + 26.0;
+    let rows = [
+        ("the note with this title", row(first, 48.0)),
+        ("the note with this text", row(first + 50.0, 78.0)),
+    ];
+    for (name, area) in &rows {
+        let ink = shot.pixels(area).filter(|pixel| pixel.2 != page).count();
+        assert!(ink > 50, "{name} is not in the results");
+    }
+    let below = shot
+        .pixels(&row(first + 130.0, 48.0))
+        .find(|pixel| pixel.2 != page);
+    assert_eq!(below, None, "there are more rows than matching notes");
+    let selected = |area: &Area| shot.pixels(area).next().unwrap().2 != page;
+    assert!(
+        selected(&rows[0].1) && !selected(&rows[1].1),
+        "the first row is not selected"
+    );
+}
+
 #[test]
 fn markdown_is_styled() {
     let note = "# Title\nmmmmmmmm\n**mmmmmmmm**\n- [x] mmmm\n- [ ] mmmm\n- [x] \n";

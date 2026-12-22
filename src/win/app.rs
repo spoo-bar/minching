@@ -1,10 +1,12 @@
 use super::frame;
 use super::paragraph::Paragraph;
+use super::search::{Parked, Row, Search};
 use super::view::{Caret, Fonts, Hit, View};
 use super::watch::FolderWatch;
 use crate::autosave::{Autosaver, FileEvent};
 use crate::chrome::Chrome;
 use crate::document::{Change, Document, EditKind, Selection};
+use crate::library::{Librarian, Library};
 use crate::store::OpenNote;
 use crate::theme::Palette;
 use ropey::Rope;
@@ -23,6 +25,7 @@ pub const FOLDER_LINK: &str = "Choose another folder";
 pub const TIMER_CHROME: usize = 1;
 pub const WM_FILE_EVENT: u32 = WM_APP;
 pub const WM_FOLDER_CHANGED: u32 = WM_APP + 2;
+pub const WM_LIBRARY: u32 = WM_APP + 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
@@ -30,6 +33,16 @@ pub enum Control {
     Maximize,
     Close,
     FolderLink,
+    /// A row of the search, by its index.
+    Row(usize),
+}
+
+/// What a row of the search leads to.
+pub enum Choice {
+    /// The note that is open already.
+    Stay,
+    Open(PathBuf),
+    Create(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +110,7 @@ struct Note {
 
 pub struct App {
     hwnd: HWND,
+    /// The text that is edited now: the note, or the query while `search` holds the note.
     doc: Document,
     upstream: bool,
     goal_x: Option<f32>,
@@ -110,7 +124,7 @@ pub struct App {
     /// Where the mouse really is, because Windows also sends moves that are none.
     mouse: POINT,
     pointer_hidden: bool,
-    over_checkbox: bool,
+    over_target: bool,
     composing: Option<Range<usize>>,
     group_open: bool,
     note: Note,
@@ -121,6 +135,9 @@ pub struct App {
     words: Option<usize>,
     /// The line of the latest edit, until the caret leaves it.
     edited_line: Option<usize>,
+    search: Option<Search>,
+    library: Option<Library>,
+    librarian: Option<(Librarian, Receiver<Library>)>,
     pub events: Events,
 }
 
@@ -150,7 +167,7 @@ impl App {
             drag: None,
             mouse,
             pointer_hidden: false,
-            over_checkbox: false,
+            over_target: false,
             composing: None,
             group_open: false,
             note: Note::new(&note, folder),
@@ -160,6 +177,9 @@ impl App {
             watch: None,
             words: None,
             edited_line: None,
+            search: None,
+            library: None,
+            librarian: None,
             events: Events::default(),
         };
         app.update_pin();
@@ -182,11 +202,14 @@ impl App {
         self.save_error.clone().or_else(|| self.note.notice.clone())
     }
     pub fn offers_folder(&self) -> bool {
-        !self.note.exists && self.notice().is_none()
+        !self.note.exists && self.search.is_none() && self.notice().is_none()
     }
     /// The folder to mention while no note exists yet.
     pub fn new_note_folder(&self) -> Option<&str> {
         (!self.note.exists).then_some(&self.note.folder)
+    }
+    pub fn folder(&self) -> &str {
+        &self.note.folder
     }
     pub fn word_count(&mut self) -> usize {
         *self.words.get_or_insert_with(|| self.doc.word_count())
@@ -267,7 +290,13 @@ impl App {
         if change.start == change.old_end && change.start == change.new_end {
             return None;
         }
-        let edit = self.text_edited(before, change);
+        let edit = if self.search.is_some() {
+            let edit = self.text_shown(before, change);
+            self.find();
+            edit
+        } else {
+            self.text_edited(before, change)
+        };
         self.hovered = None;
         self.update_pin();
         self.chrome.typed();
@@ -284,11 +313,15 @@ impl App {
     }
 
     fn text_changed(&mut self, before: Rope, change: Change) -> TextEdit {
+        self.words = None;
+        self.note.exists = true;
+        self.text_shown(before, change)
+    }
+
+    fn text_shown(&mut self, before: Rope, change: Change) -> TextEdit {
         let after = self.doc.text().clone();
         self.view.text_changed(&before, &after, change);
         self.events.layout = true;
-        self.words = None;
-        self.note.exists = true;
         self.caret_moved(false);
         TextEdit {
             before,
@@ -312,6 +345,7 @@ impl App {
     pub fn act(&mut self, action: Action) {
         match action {
             Action::Insert(text, kind) => {
+                let text = self.fitting(text);
                 let range = self.selection().range();
                 self.edit(|doc| Some(doc.replace(range, &text, kind)));
             }
@@ -332,6 +366,16 @@ impl App {
                     upstream: false,
                 };
                 self.select(0, head);
+            }
+            Action::Move {
+                motion: motion @ (Motion::Up | Motion::Down),
+                ..
+            } if self.search.is_some() => {
+                let area = self.view.rows_area(&self.doc);
+                if let Some(search) = &mut self.search {
+                    search.step(motion == Motion::Down, area);
+                }
+                self.redraw();
             }
             Action::Move { motion, extend } => self.move_caret(motion, extend),
             Action::Press { at, clicks, extend } => self.press(at, clicks, extend),
@@ -514,6 +558,13 @@ impl App {
     }
 
     pub fn scroll(&mut self, by: f32) {
+        if self.search.is_some() {
+            let area = self.view.rows_area(&self.doc);
+            if let Some(search) = &mut self.search {
+                search.scroll(by > 0.0, area);
+            }
+            return self.redraw();
+        }
         self.view.scroll_by(&self.doc, by);
         self.events.layout = true;
         self.redraw();
@@ -524,7 +575,8 @@ impl App {
 
     pub fn text_service_replace(&mut self, range: Range<usize>, text: &str) {
         self.open_group();
-        self.change(|doc| Some(doc.replace(range, text, EditKind::Discrete)));
+        let text = self.fitting(text.to_owned());
+        self.change(|doc| Some(doc.replace(range, &text, EditKind::Discrete)));
     }
 
     pub fn text_service_select(&mut self, range: Range<usize>, backwards: bool) {
@@ -617,7 +669,14 @@ impl App {
     /// Notes what the mouse is over in the client area.
     pub fn point_at(&mut self, at: Vector2) {
         let on_link = self.on_folder_link(at);
-        self.over_checkbox = !on_link && self.view.checkbox_at(&self.doc, at).is_some();
+        let row = self.row_at(at);
+        if let (Some(search), Some(row)) = (&mut self.search, row)
+            && search.selected() != row
+        {
+            search.select(row);
+            self.redraw();
+        }
+        self.over_target = row.is_some() || self.view.checkbox_at(&self.doc, at).is_some();
         self.hover(on_link.then_some(Control::FolderLink));
         self.set_pointer();
     }
@@ -639,7 +698,7 @@ impl App {
         let shape = match self.hovered {
             _ if self.pointer_hidden => None,
             Some(Control::FolderLink) => Some(IDC_HAND),
-            _ if self.over_checkbox => Some(IDC_HAND),
+            _ if self.over_target => Some(IDC_HAND),
             _ => Some(IDC_IBEAM),
         };
         let cursor = shape.and_then(|shape| unsafe { LoadCursorW(None, shape) }.ok());
@@ -668,6 +727,11 @@ impl App {
 
     /// Shows another note instead. Its text comes from the file, so there is nothing to save.
     pub fn open_note(&mut self, note: &OpenNote, folder: String) {
+        let shown = self.text().clone();
+        if let Some(search) = self.search.take() {
+            self.unpark(search.parked);
+        }
+        let same_folder = self.note.path.parent() == note.path.parent();
         (self.saver, self.file_events) = start_saver(self.hwnd, note);
         self.watch = None;
         self.keep_watch();
@@ -677,21 +741,203 @@ impl App {
         self.words = None;
         let before = self.doc.text().clone();
         self.doc = Document::new(&note.text);
-        let after = self.doc.text().clone();
+        let after = self.doc.text();
         let change = Change {
             start: 0,
             old_end: before.len_chars(),
             new_end: after.len_chars(),
         };
-        self.view.text_changed(&before, &after, change);
+        self.view.text_changed(&before, after, change);
+        self.text_replaced(shown);
+        if !same_folder {
+            self.library = None;
+            self.read_library();
+        } else if note.version.is_some()
+            && let Some(library) = &mut self.library
+        {
+            // A note that was only just created must not be created again.
+            *library = library.with_note(&note.path, note.text.clone());
+        }
+        self.update_pin();
+        self.go_to_end();
+    }
+
+    /// Reports that the window shows another text than `before`.
+    fn text_replaced(&mut self, before: Rope) {
+        let after = self.text().clone();
+        let change = Change {
+            start: 0,
+            old_end: before.len_chars(),
+            new_end: after.len_chars(),
+        };
         self.events.edits.push(TextEdit {
             before,
             after,
             change,
         });
+        self.events.selection = true;
         self.events.layout = true;
+        self.goal_x = None;
+        self.redraw();
+    }
+
+    pub fn go_to_start(&mut self) {
+        self.select(0, Caret::default());
+        self.show_caret();
+    }
+
+    /// Reads all notes of the folder in the background.
+    pub fn read_library(&mut self) {
+        let Some(dir) = self.note.path.parent() else {
+            return;
+        };
+        let window = Postbox(self.hwnd);
+        let (sender, libraries) = mpsc::channel();
+        let librarian = Librarian::start(dir.to_owned(), move |library| {
+            let _ = sender.send(library);
+            window.post(WM_LIBRARY);
+        });
+        self.librarian = Some((librarian, libraries));
+    }
+
+    /// Takes over what the librarian has read. Returns how many notes there are.
+    pub fn take_library(&mut self) -> Option<usize> {
+        let (_, libraries) = self.librarian.as_ref()?;
+        let library = libraries.try_iter().last()?;
+        let count = library.len();
+        self.library = Some(library);
+        self.find_in_library();
+        Some(count)
+    }
+
+    pub fn searching(&self) -> bool {
+        self.search.is_some()
+    }
+
+    /// Puts an empty query in the place of the note.
+    pub fn open_search(&mut self) {
+        if self.search.is_some() {
+            return self.act(Action::SelectAll);
+        }
+        if self.edited_line.take().is_some() {
+            self.saver.finished();
+        }
+        if let Some((librarian, _)) = &self.librarian {
+            librarian.refresh();
+        }
+        let before = self.text().clone();
+        let view = self.view.for_query();
+        self.search = Some(Search::new(Parked {
+            doc: std::mem::replace(&mut self.doc, Document::new("")),
+            view: std::mem::replace(&mut self.view, view),
+            upstream: std::mem::take(&mut self.upstream),
+        }));
+        self.end_drag();
+        self.find_in_library();
         self.update_pin();
-        self.go_to_end();
+        self.text_replaced(before);
+    }
+
+    /// Goes back to the note, to the same place in it.
+    pub fn close_search(&mut self) {
+        let Some(search) = self.search.take() else {
+            return;
+        };
+        let before = self.text().clone();
+        self.unpark(search.parked);
+        self.end_drag();
+        self.update_pin();
+        self.text_replaced(before);
+    }
+
+    fn unpark(&mut self, parked: Parked) {
+        let (size, scale) = (self.view.size(), self.view.scale());
+        self.doc = parked.doc;
+        self.view = parked.view;
+        self.upstream = parked.upstream;
+        self.view.resize(&self.doc, size, scale);
+    }
+
+    fn find(&mut self) {
+        let query = String::from(self.doc.text());
+        if let Some(search) = &mut self.search {
+            search.find(query.trim());
+        }
+        self.redraw();
+    }
+
+    /// Searches in what is known now, with the open note as it is in the window.
+    fn find_in_library(&mut self) {
+        let query = String::from(self.doc.text());
+        if let (Some(search), Some(library)) = (&mut self.search, &self.library) {
+            let library = if self.note.exists {
+                library.with_note(&self.note.path, search.parked.doc.text().into())
+            } else {
+                library.clone()
+            };
+            search.find_again(library, query.trim());
+        }
+        self.redraw();
+    }
+
+    /// The visible rows of the search, and whether each is selected.
+    pub fn rows(&mut self) -> Vec<(&Row, Rect, bool)> {
+        let area = self.view.rows_area(&self.doc);
+        let Some(search) = &self.search else {
+            return Vec::new();
+        };
+        search
+            .visible(area)
+            .filter_map(|(index, rect)| {
+                Some((search.row(index)?, rect, index == search.selected()))
+            })
+            .collect()
+    }
+
+    pub fn row_at(&mut self, point: Vector2) -> Option<usize> {
+        let search = self.search.as_ref()?;
+        let area = self.view.rows_area(&self.doc);
+        let mut rows = search.visible(area);
+        rows.find(|(_, rect)| frame::contains(*rect, point))
+            .map(|(index, _)| index)
+    }
+
+    /// What a row leads to, or the selected one without an index.
+    pub fn choose(&self, row: Option<usize>) -> Option<Choice> {
+        let search = self.search.as_ref()?;
+        match search.row(row.unwrap_or(search.selected()))? {
+            Row::Note(found) => Some(self.choice(&found.note.path)),
+            Row::Create(title) => Some(Choice::Create(title.clone())),
+        }
+    }
+
+    /// A new note with the query as its title, or the note that has this title already.
+    pub fn choose_new(&self) -> Option<Choice> {
+        let library = self.search.as_ref()?.library.as_ref()?;
+        let query = String::from(self.doc.text());
+        let title = query.trim();
+        match library.titled(title) {
+            Some(note) => Some(self.choice(&note.path)),
+            None if title.is_empty() => None,
+            None => Some(Choice::Create(title.into())),
+        }
+    }
+
+    fn choice(&self, path: &Path) -> Choice {
+        if path == self.note.path {
+            Choice::Stay
+        } else {
+            Choice::Open(path.to_owned())
+        }
+    }
+
+    /// The query is a single line.
+    fn fitting(&self, text: String) -> String {
+        if self.search.is_some() {
+            text.replace('\n', " ")
+        } else {
+            text
+        }
     }
 
     pub fn go_to_end(&mut self) {
@@ -782,6 +1028,18 @@ impl App {
     }
 
     fn reload(&mut self, text: &str) {
+        if let Some(Search {
+            parked: Parked { doc, view, .. },
+            ..
+        }) = &mut self.search
+        {
+            let before = doc.text().clone();
+            let change = doc.reload(text);
+            view.text_changed(&before, doc.text(), change);
+            self.words = None;
+            self.note.exists = true;
+            return self.find_in_library();
+        }
         let before = self.doc.text().clone();
         let change = self.doc.reload(text);
         self.note.exists = true;

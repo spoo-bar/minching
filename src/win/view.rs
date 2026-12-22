@@ -5,6 +5,7 @@
 //! height of the whole note.
 
 use super::paragraph::{Face, Paragraph};
+use super::search::{ROW_LINE, ROW_PADDING};
 use crate::document::{Change, Document};
 use ropey::Rope;
 use std::collections::HashMap;
@@ -30,10 +31,15 @@ const FAR_AWAY: f32 = 1e6;
 /// Paragraphs kept laid out on either side of the visible ones.
 const KEPT_PARAGRAPHS: usize = 50;
 
+#[derive(Clone)]
 pub struct Fonts {
     pub body: Face,
     pub title: Face,
     pub heading: Face,
+    pub query: Face,
+    pub row: TextFormat,
+    pub excerpt: TextFormat,
+    pub date: TextFormat,
     pub footer: TextFormat,
 }
 
@@ -65,13 +71,20 @@ impl Fonts {
             size,
             line_height,
         };
+        let one_line = |size, height| {
+            format(size, height)
+                .with_word_wrapping(WordWrapping::NoWrap)
+                .with_trimming(Trimming::Character)
+        };
         Ok(Self {
             body: face(18.0, LINE_HEIGHT, FontWeight::NORMAL),
             title: face(28.0, 38.0, FontWeight::BOLD),
             heading: face(20.0, 27.0, FontWeight::BOLD),
-            footer: format(14.0, 20.0)
-                .with_word_wrapping(WordWrapping::NoWrap)
-                .with_trimming(Trimming::Character),
+            query: face(28.0, 38.0, FontWeight::NORMAL),
+            row: one_line(18.0, ROW_LINE),
+            excerpt: one_line(16.0, ROW_LINE),
+            date: one_line(15.0, ROW_LINE),
+            footer: one_line(14.0, 20.0),
         })
     }
 }
@@ -100,6 +113,8 @@ pub struct Hit {
 
 pub struct View {
     fonts: Fonts,
+    /// Shows a search instead of a note, so without Markdown.
+    is_query: bool,
     size: Vector2,
     scale: f32,
     paragraphs: HashMap<usize, Paragraph>,
@@ -112,10 +127,21 @@ impl View {
     pub fn new(fonts: Fonts) -> Self {
         Self {
             fonts,
+            is_query: false,
             size: Vector2 { x: 0.0, y: 0.0 },
             scale: 1.0,
             paragraphs: HashMap::new(),
             scroll: Spot::default(),
+        }
+    }
+
+    /// For the query of a search, in the same place as the note.
+    pub fn for_query(&self) -> Self {
+        Self {
+            is_query: true,
+            size: self.size,
+            scale: self.scale,
+            ..Self::new(self.fonts.clone())
         }
     }
 
@@ -175,7 +201,11 @@ impl View {
         let (column, margin) = (self.column(), self.margin());
         self.paragraphs.entry(line).or_insert_with(|| {
             let text = String::from(doc.text().slice(doc.line_range(line)));
-            Paragraph::new(&text, &self.fonts, column, margin)
+            if self.is_query {
+                Paragraph::plain(&text, &self.fonts.query, column)
+            } else {
+                Paragraph::new(&text, &self.fonts, column, margin)
+            }
         })
     }
 
@@ -444,6 +474,17 @@ impl View {
         let width = self.snap(CARET_WIDTH).max(1.0 / self.scale);
         let rect = Rect::from_xywh(left, y, width, self.snap(height));
         (rect.bottom > 0.0 && rect.top < self.size.y).then_some(rect)
+    }
+
+    /// Where the rows of a search go: below the query, down to the footer.
+    pub fn rows_area(&mut self, doc: &Document) -> Rect {
+        let top = self.top() + self.paragraph(doc, 0).height + 26.0;
+        Rect::new(
+            self.left() - ROW_PADDING.x,
+            top,
+            self.left() + self.column() + ROW_PADDING.x,
+            self.size.y - 52.0,
+        )
     }
 
     pub fn footer_label(&self, label: &str) -> Rect {

@@ -1,0 +1,378 @@
+//! All notes of the folder in memory, for search. A background thread reads them after the first
+//! frame, and later only those that changed.
+
+use crate::{markdown, store};
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Sender};
+use std::thread;
+use std::time::SystemTime;
+
+#[derive(Debug)]
+pub struct Entry {
+    pub path: PathBuf,
+    pub title: String,
+    pub text: String,
+    pub modified: SystemTime,
+    size: u64,
+    folded_title: String,
+    folded_text: String,
+}
+
+impl Entry {
+    fn new(path: PathBuf, text: String, modified: SystemTime, size: u64) -> Self {
+        let title = store::title(&path, text.lines());
+        Self {
+            folded_title: fold(&title),
+            folded_text: fold(&text),
+            path,
+            title,
+            text,
+            modified,
+            size,
+        }
+    }
+}
+
+/// Cheap to clone. The notes are in order, the one that changed last first.
+#[derive(Clone, Debug, Default)]
+pub struct Library {
+    notes: Vec<Arc<Entry>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Found {
+    pub note: Arc<Entry>,
+    /// Where the text matches, if the title does not.
+    at: Option<Range<usize>>,
+}
+
+/// A piece of a note around a match, on one line.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Excerpt {
+    pub text: String,
+    pub found: Range<usize>,
+}
+
+impl Library {
+    /// Reads the notes in `dir`, except those that `known` already holds as they are.
+    fn read(dir: &Path, known: &Self) -> Self {
+        let known: HashMap<&Path, &Arc<Entry>> = known
+            .notes
+            .iter()
+            .map(|note| (note.path.as_path(), note))
+            .collect();
+        let files = store::notes(dir).into_iter().flatten();
+        let read = |file: std::fs::DirEntry| {
+            let path = file.path();
+            let metadata = file.metadata().ok()?;
+            let (modified, size) = (metadata.modified().ok()?, metadata.len());
+            if let Some(&note) = known.get(path.as_path())
+                && (note.modified, note.size) == (modified, size)
+            {
+                return Some(Arc::clone(note));
+            }
+            let contents = store::read_note(&path).ok()??;
+            Some(Arc::new(Entry::new(path, contents.text, modified, size)))
+        };
+        let mut notes: Vec<_> = files.filter_map(read).collect();
+        notes.sort_by(|a, b| {
+            let newest_first = b.modified.cmp(&a.modified);
+            newest_first.then_with(|| a.title.cmp(&b.title))
+        });
+        Self { notes }
+    }
+
+    /// With `text` for the note at `path`, which may have changed since it was read.
+    #[must_use]
+    pub fn with_note(&self, path: &Path, text: String) -> Self {
+        let mut notes = self.notes.clone();
+        match notes.iter_mut().find(|note| note.path == path) {
+            Some(note) if note.text == text => {}
+            Some(note) => {
+                *note = Arc::new(Entry::new(path.into(), text, note.modified, note.size));
+            }
+            None => notes.insert(
+                0,
+                Arc::new(Entry::new(path.into(), text, SystemTime::now(), 0)),
+            ),
+        }
+        Self { notes }
+    }
+
+    pub fn len(&self) -> usize {
+        self.notes.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.notes.is_empty()
+    }
+
+    pub fn titled(&self, title: &str) -> Option<&Arc<Entry>> {
+        let mut notes = self.notes.iter();
+        notes.find(|note| markdown::same_title(&note.title, title))
+    }
+
+    /// The notes with `query` in their title or text, ignoring capitals. Better matches come
+    /// first, and among equals the note that changed last. An empty query finds every note.
+    pub fn find(&self, query: &str) -> Vec<Found> {
+        let query = fold(query);
+        let mut found: Vec<(u8, Found)> = Vec::new();
+        for note in &self.notes {
+            let title = note.folded_title.find(&query);
+            let (rank, at) = match title {
+                Some(0) if note.folded_title.len() == query.len() => (0, None),
+                Some(0) => (1, None),
+                Some(_) => (2, None),
+                None => match note.folded_text.find(&query) {
+                    Some(at) => (3, Some(at..at + query.len())),
+                    None => continue,
+                },
+            };
+            let note = Arc::clone(note);
+            found.push((if query.is_empty() { 0 } else { rank }, Found { note, at }));
+        }
+        found.sort_by_key(|(rank, _)| *rank);
+        found.into_iter().map(|(_, found)| found).collect()
+    }
+}
+
+impl Found {
+    pub fn has_excerpt(&self) -> bool {
+        self.at.is_some()
+    }
+
+    pub fn excerpt(&self) -> Option<Excerpt> {
+        const BEFORE: usize = 24;
+        const LENGTH: usize = 90;
+        let text = &self.note.text;
+        let at = self.at.clone()?;
+        let mut start = 0;
+        if at.start > BEFORE {
+            let near = text.floor_char_boundary(at.start - BEFORE);
+            // A whole word to start with, if there is one before the match.
+            let word = text[near..at.start].find(char::is_whitespace);
+            start = near + word.map_or(0, |space| space + 1);
+        }
+        let end = text.ceil_char_boundary((start + LENGTH).max(at.end).min(text.len()));
+        let clean = |part: &str| part.replace(['\n', '\t'], " ");
+        let before = clean(&text[start..at.start]);
+        let before = before.trim_start();
+        let found = clean(&text[at.clone()]);
+        let after = clean(&text[at.end..end]);
+        Some(Excerpt {
+            found: before.len()..before.len() + found.len(),
+            text: format!("{before}{found}{}", after.trim_end()),
+        })
+    }
+}
+
+/// Lower case, but only where that takes as many bytes, so that a place in the result is the
+/// same place in `text`.
+fn fold(text: &str) -> String {
+    let lower = |char: char| {
+        if char.is_ascii() {
+            return char.to_ascii_lowercase();
+        }
+        let mut lower = char.to_lowercase();
+        match (lower.next(), lower.next()) {
+            (Some(one), None) if one.len_utf8() == char.len_utf8() => one,
+            _ => char,
+        }
+    };
+    text.chars().map(lower).collect()
+}
+
+/// Reads the library on a thread of its own.
+pub struct Librarian {
+    requests: Sender<()>,
+}
+
+impl Librarian {
+    /// Reads all notes in `dir` now. `publish` runs on the reading thread.
+    pub fn start(dir: PathBuf, publish: impl Fn(Library) + Send + 'static) -> Self {
+        let (requests, inbox) = mpsc::channel();
+        thread::spawn(move || {
+            let mut library = Library::default();
+            loop {
+                library = Library::read(&dir, &library);
+                publish(library.clone());
+                if inbox.recv().is_err() {
+                    return;
+                }
+                while inbox.try_recv().is_ok() {}
+            }
+        });
+        Self { requests }
+    }
+
+    /// Looks for changed notes.
+    pub fn refresh(&self) {
+        let _ = self.requests.send(());
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Date {
+    pub year: i32,
+    pub month: u8,
+    pub day: u8,
+}
+
+impl Date {
+    /// Days since some fixed day, in the Gregorian calendar.
+    fn number(self) -> i32 {
+        // Counting years from March puts the leap day at the end.
+        let month = i32::from(self.month);
+        let (year, month) = if month > 2 {
+            (self.year, month - 3)
+        } else {
+            (self.year - 1, month + 9)
+        };
+        let leap_days = year.div_euclid(4) - year.div_euclid(100) + year.div_euclid(400);
+        year * 365 + leap_days + (month * 153 + 2) / 5 + i32::from(self.day)
+    }
+
+    /// Today, Yesterday, 18 Dec, or 18 Dec 2025 in another year.
+    pub fn label(self, today: Self) -> String {
+        const MONTHS: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        let month = MONTHS[usize::from(self.month.clamp(1, 12) - 1)];
+        match today.number() - self.number() {
+            0 => "Today".into(),
+            1 => "Yesterday".into(),
+            _ if self.year == today.year => format!("{} {month}", self.day),
+            _ => format!("{} {month} {}", self.day, self.year),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::Duration;
+    use tempfile::{TempDir, tempdir};
+
+    /// The first note is the newest.
+    fn folder(notes: &[(&str, &str)]) -> TempDir {
+        let dir = tempdir().unwrap();
+        for (age, (name, text)) in notes.iter().enumerate() {
+            let path = dir.path().join(name);
+            fs::write(&path, text).unwrap();
+            let changed = SystemTime::now() - Duration::from_secs(60 * (age as u64 + 1));
+            let file = fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(changed).unwrap();
+        }
+        dir
+    }
+    fn read(dir: &TempDir) -> Library {
+        Library::read(dir.path(), &Library::default())
+    }
+    fn titles(found: &[Found]) -> Vec<&str> {
+        found
+            .iter()
+            .map(|found| found.note.title.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn titles_match_before_text_and_newer_notes_before_older() {
+        let dir = folder(&[
+            ("a.md", "# Bread\nsee tea"),
+            ("b.md", "# Green Tea"),
+            ("Teapot.md", "no heading"),
+            ("c.md", "# Old\nTEA time"),
+            ("d.md", "# tea"),
+            ("e.txt", "tea"),
+            ("f.md", "# Coffee"),
+        ]);
+        let library = read(&dir);
+        assert_eq!(
+            titles(&library.find("Tea")),
+            ["tea", "Teapot", "Green Tea", "Bread", "Old"]
+        );
+        assert_eq!(library.find("").len(), 6);
+        assert_eq!(titles(&library.find(""))[0], "Bread");
+        assert!(library.find("cocoa").is_empty());
+        assert_eq!(library.titled("TEA ").unwrap().title, "tea");
+        assert!(library.titled("te").is_none());
+    }
+
+    #[test]
+    fn capitals_do_not_matter_in_any_language() {
+        let dir = folder(&[("a.md", "# x\nẞ İ KÜCHE Ärger")]);
+        let library = read(&dir);
+        for query in ["küche", "KÜCHE", "ärger"] {
+            let found = library.find(query);
+            let excerpt = found[0].excerpt().unwrap();
+            assert_eq!(
+                excerpt.text[excerpt.found].to_lowercase(),
+                query.to_lowercase()
+            );
+        }
+    }
+
+    #[test]
+    fn an_excerpt_is_one_line_around_the_match() {
+        let text = "# Bread\nThis time I am changing\none thing only: a colder, longer\nsecond \
+            rise. And then there is much more to say about bread, flour, water and salt, so \
+            this goes on.";
+        let dir = folder(&[("a.md", text), ("b.md", "# B\nü second rise")]);
+        let library = read(&dir);
+        let found = library.find("Second Rise");
+        let excerpt = found[0].excerpt().unwrap();
+        assert!(
+            excerpt
+                .text
+                .starts_with("only: a colder, longer second rise. And then")
+        );
+        assert_eq!(&excerpt.text[excerpt.found.clone()], "second rise");
+        assert!(!excerpt.text.contains('\n') && excerpt.text.len() < 110);
+        assert_eq!(found[1].excerpt().unwrap().text, "# B ü second rise");
+        assert_eq!(library.find("bread")[0].excerpt(), None);
+    }
+
+    #[test]
+    fn only_changed_notes_are_read_again() {
+        let dir = folder(&[("a.md", "# A"), ("b.md", "# B"), ("c.md", "# C")]);
+        let before = read(&dir);
+        fs::write(dir.path().join("b.md"), "# Better").unwrap();
+        fs::remove_file(dir.path().join("c.md")).unwrap();
+        let after = Library::read(dir.path(), &before);
+        assert_eq!(titles(&after.find("")), ["Better", "A"]);
+        assert!(Arc::ptr_eq(&after.notes[1], &before.notes[0]));
+    }
+
+    #[test]
+    fn the_open_note_is_searched_as_it_is_now() {
+        let dir = folder(&[("a.md", "# A\nold"), ("b.md", "# B")]);
+        let library = read(&dir).with_note(&dir.path().join("a.md"), "# A\nnew".into());
+        assert!(library.find("old").is_empty());
+        assert_eq!(titles(&library.find("new")), ["A"]);
+        let library = library.with_note(&dir.path().join("c.md"), "# Unsaved".into());
+        assert_eq!(titles(&library.find("")), ["Unsaved", "A", "B"]);
+    }
+
+    #[test]
+    fn a_missing_folder_is_an_empty_library() {
+        let dir = tempdir().unwrap();
+        let library = Library::read(&dir.path().join("none"), &Library::default());
+        assert!(library.is_empty());
+    }
+
+    #[test]
+    fn dates_are_short() {
+        let date = |year, month, day| Date { year, month, day };
+        let label = |a: Date, today| a.label(today);
+        assert_eq!(label(date(2026, 12, 21), date(2026, 12, 21)), "Today");
+        assert_eq!(label(date(2025, 12, 31), date(2026, 1, 1)), "Yesterday");
+        assert_eq!(label(date(2024, 2, 29), date(2024, 3, 1)), "Yesterday");
+        assert_eq!(label(date(2026, 2, 28), date(2026, 3, 1)), "Yesterday");
+        assert_eq!(label(date(2026, 12, 9), date(2026, 12, 21)), "9 Dec");
+        assert_eq!(label(date(2025, 12, 9), date(2026, 12, 21)), "9 Dec 2025");
+        assert_eq!(label(date(2026, 12, 22), date(2026, 12, 21)), "22 Dec");
+    }
+}
