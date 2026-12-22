@@ -15,16 +15,12 @@ pub enum Block {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Task {
-    /// Where the `-` is. A checkbox is drawn in place of everything from here to the body.
+    /// Where the `-` is, or the `[` without one. A checkbox is drawn in place of everything from
+    /// here to the body.
     pub start: usize,
-    pub done: bool,
-}
-
-impl Task {
     /// The character between the brackets.
-    pub fn state(self) -> usize {
-        self.start + "- [".len()
-    }
+    pub state: usize,
+    pub done: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,13 +58,19 @@ fn block(line: &str) -> (Block, usize) {
     }
     let start = line.len() - line.trim_start_matches([' ', '\t']).len();
     let item = &line[start..];
-    if item.starts_with(['-', '*', '+']) && item[1..].starts_with(' ') {
-        let done = match item.get(1..6) {
-            Some(" [ ] ") => false,
-            Some(" [x] " | " [X] ") => true,
-            _ => return (Block::Item, start + 2),
-        };
-        return (Block::Task(Task { start, done }), start + 6);
+    let has_bullet = item.starts_with(['-', '*', '+']) && item[1..].starts_with(' ');
+    let brackets = if has_bullet { start + 2 } else { start };
+    let done = match line.get(brackets..brackets + 4) {
+        Some("[ ] ") => Some(false),
+        Some("[x] " | "[X] ") => Some(true),
+        _ => None,
+    };
+    if let Some(done) = done {
+        let state = brackets + 1;
+        return (Block::Task(Task { start, state, done }), brackets + 4);
+    }
+    if has_bullet {
+        return (Block::Item, start + 2);
     }
     let digits = item.bytes().take_while(u8::is_ascii_digit).count();
     let after = &item[digits..];
@@ -212,18 +214,29 @@ mod tests {
             ("- [ ] milk", false),
             ("  * [x] milk", true),
             ("\t+ [X] milk", true),
+            ("[ ] milk", false),
+            ("  [x] milk", true),
         ] {
             let (block, body) = block_and_body(line);
             let Block::Task(task) = block else {
                 panic!("{line:?} is {block:?}");
             };
             assert_eq!((task.done, body), (done, "milk"));
-            let state = &line[task.state()..=task.state()];
+            let state = &line[task.state..=task.state];
             assert_eq!(state != " ", done);
         }
         // While it is being typed it is still a list item.
         for line in ["- [ ]", "- [] a", "- [y] a", "- [ä] a", "- [ ]a"] {
             assert_eq!(block_and_body(line).0, Block::Item, "{line:?}");
+        }
+        for text in [
+            "[ ]",
+            "[x](https://example.com)",
+            "a [x] b",
+            "\\[ ] a",
+            "[] a",
+        ] {
+            assert_eq!(block_and_body(text), (Block::Text, text));
         }
     }
 

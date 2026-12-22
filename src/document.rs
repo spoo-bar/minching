@@ -207,7 +207,7 @@ impl Document {
         // Only spaces, tabs and ASCII symbols come before the body, so here bytes are chars.
         Some(Checkbox {
             chars: range.start + task.start..range.start + parsed.body,
-            state: range.start + task.state(),
+            state: range.start + task.state,
             done: task.done,
         })
     }
@@ -507,17 +507,17 @@ mod tests {
 
     #[test]
     fn a_tick_changes_one_character_and_keeps_the_caret() {
-        let mut document = Document::new("ü\n  - [ ] milk\n- [X] eggs\n- tea");
+        let mut document = Document::new("ü\n  - [ ] milk\n[X] eggs\n- tea");
         caret_at(&mut document, 14);
         document.tick(1).unwrap();
-        assert_eq!(document.text(), "ü\n  - [x] milk\n- [X] eggs\n- tea");
+        assert_eq!(document.text(), "ü\n  - [x] milk\n[X] eggs\n- tea");
         assert_eq!(document.selection(), Selection::caret(14));
         document.tick(2).unwrap();
-        assert_eq!(document.text(), "ü\n  - [x] milk\n- [ ] eggs\n- tea");
+        assert_eq!(document.text(), "ü\n  - [x] milk\n[ ] eggs\n- tea");
         assert_eq!(document.tick(3), None);
         document.undo();
         document.undo();
-        assert_eq!(document.text(), "ü\n  - [ ] milk\n- [X] eggs\n- tea");
+        assert_eq!(document.text(), "ü\n  - [ ] milk\n[X] eggs\n- tea");
     }
 
     #[test]

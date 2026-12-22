@@ -88,16 +88,16 @@ fn a_double_click_selects_a_word() {
 
 #[test]
 fn a_click_ticks_a_checkbox_and_leaves_the_caret_alone() {
-    let folders = Folders::with_note("# List\n- [ ] milk\n- [ ] eggs");
+    let folders = Folders::with_note("# List\n- [ ] milk\n[ ] eggs");
     let session = Session::launch(&folders);
     let (left, top) = column(session.client_width());
     let second_box = top + (38.0 + 14.0) + (30.0 + 6.0) + 15.0;
     session.click(left + 9.0, second_box);
-    folders.expect_note("# List\n- [ ] milk\n- [x] eggs", PATIENCE);
+    folders.expect_note("# List\n- [ ] milk\n[x] eggs", PATIENCE);
     session.type_text("!");
-    folders.expect_note("# List\n- [ ] milk\n- [x] eggs!", PATIENCE);
+    folders.expect_note("# List\n- [ ] milk\n[x] eggs!", PATIENCE);
     session.click(left + 2.0, second_box + 6.0);
-    folders.expect_note("# List\n- [ ] milk\n- [ ] eggs!", PATIENCE);
+    folders.expect_note("# List\n- [ ] milk\n[ ] eggs!", PATIENCE);
 }
 
 #[test]
