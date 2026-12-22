@@ -12,10 +12,11 @@ use screen::{Area, Color, Shot, parse_color, saturation};
 use session::{Folders, PATIENCE, Session};
 use std::fs;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use theme::UserTheme;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SW_MINIMIZE, ShowWindow};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -107,6 +108,22 @@ fn the_next_launch_continues_the_note_in_the_same_place() {
 }
 
 #[test]
+fn a_second_start_shows_the_first_window_again() {
+    let folders = Folders::new();
+    let session = Session::launch(&folders);
+    let _ = unsafe { ShowWindow(session.window, SW_MINIMIZE) };
+    let mut second = session::command(&folders).spawn().unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    while unsafe { IsIconic(session.window) }.as_bool() || second.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            let _ = second.kill();
+            panic!("a second start opened another window or left the first one minimised");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
 fn a_new_windows_theme_applies_at_once() {
     let folders = Folders::with_note(PARAGRAPH);
     let session = Session::launch(&folders);
@@ -173,40 +190,37 @@ fn the_window_shows_only_text() {
     check_only_text(&session, &shot);
 
     session.type_text(PARAGRAPH);
-    folders.expect_note(PARAGRAPH, PATIENCE);
-    let shot = Shot::take(&session, "writing");
-    check_only_text(&session, &shot);
     let page = page_color(&session);
     let (width, height) = shot.size();
     let buttons = Area {
         left: width - 138.0,
-        top: 0.0,
-        right: width,
         bottom: 44.0,
+        ..shot.inside()
     };
     let footer = Area {
         top: height - 44.0,
-        ..shot.whole()
+        ..shot.inside()
     };
-    for area in [&buttons, &footer] {
-        let ink = shot.pixels(area).find(|pixel| pixel.2 != page);
-        assert_eq!(ink, None, "something else than text shows while typing");
-    }
-
     session.move_mouse(width / 2.0, height / 2.0);
     session.move_mouse(width / 2.0 + 9.0, height / 2.0);
     let shot = Shot::take(&session, "chrome");
+    check_only_text(&session, &shot);
     for (name, area) in [("buttons", &buttons), ("word count", &footer)] {
         let ink = shot.pixels(area).filter(|pixel| pixel.2 != page).count();
         assert!(ink > 20, "moving the mouse did not show the {name}");
     }
 
-    let (outer, frame) = (session.rect(), session.rect().right - session.rect().left);
-    let borders = frame - (width * session.scale()).round() as i32;
-    session.place(RECT {
-        right: outer.left + borders + (480.0 * session.scale()) as i32,
-        ..outer
-    });
+    session.type_text(" Good.");
+    let shot = Shot::take(&session, "writing");
+    check_only_text(&session, &shot);
+    for (name, area) in [("buttons", &buttons), ("word count", &footer)] {
+        let ink = shot.pixels(area).find(|pixel| pixel.2 != page);
+        assert_eq!(ink, None, "typing did not hide the {name}");
+    }
+
+    let mut rect = session.rect();
+    rect.right -= ((width - 480.0) * session.scale()).round() as i32;
+    session.place(rect);
     let shot = Shot::take(&session, "narrow");
     assert_eq!(shot.size().0.round(), 480.0);
     check_only_text(&session, &shot);
@@ -259,7 +273,7 @@ fn check_only_text(session: &Session, shot: &Shot) {
     let first_line = Area {
         top,
         bottom: top + 30.0,
-        ..shot.whole()
+        ..shot.inside()
     };
     let ink = shot
         .pixels(&first_line)
@@ -274,13 +288,13 @@ fn check_only_text(session: &Session, shot: &Shot) {
 
     // 2 by 24, less what rounding to whole pixels may take.
     let least = 40.0 * session.scale() * session.scale();
-    let count = shot.count(&shot.whole(), caret);
+    let count = shot.count(&shot.inside(), caret);
     assert!(
         count as f32 >= least,
         "only {count} pixels have the caret's colour {caret:?}"
     );
     let colorful = shot
-        .pixels(&shot.whole())
+        .pixels(&shot.inside())
         .find(|pixel| pixel.2 != caret && saturation(pixel.2) > 24);
     assert_eq!(colorful, None, "something besides the caret has a colour");
 }

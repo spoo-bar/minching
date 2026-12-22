@@ -271,6 +271,7 @@ impl App {
         }
         let after = self.doc.text().clone();
         self.view.text_changed(&before, &after, change);
+        self.events.layout = true;
         self.words = None;
         self.note.exists = true;
         self.saver.changed(after.clone());
@@ -334,7 +335,6 @@ impl App {
         if let Some(edit) = self.change(edit) {
             self.events.edits.push(edit);
             self.events.selection = true;
-            self.events.layout = true;
         }
     }
 
@@ -494,8 +494,8 @@ impl App {
         self.redraw();
     }
 
-    // Text services change the note through these. They know what they changed, so it is not
-    // reported back to them.
+    // Text services change the note through these. They know what they changed, so only the new
+    // layout is reported back to them.
 
     pub fn text_service_replace(&mut self, range: Range<usize>, text: &str) {
         self.open_group();

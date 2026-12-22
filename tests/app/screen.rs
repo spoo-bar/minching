@@ -59,13 +59,15 @@ impl Shot {
         )
     }
 
-    pub fn whole(&self) -> Area {
-        let (right, bottom) = self.size();
+    /// Everything but the edge, where Windows 11 draws its border and rounds the corners.
+    pub fn inside(&self) -> Area {
+        const EDGE: f32 = 10.0;
+        let (width, height) = self.size();
         Area {
-            left: 0.0,
-            top: 0.0,
-            right,
-            bottom,
+            left: EDGE,
+            top: EDGE,
+            right: width - EDGE,
+            bottom: height - EDGE,
         }
     }
 

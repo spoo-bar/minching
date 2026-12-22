@@ -82,10 +82,17 @@ fn shorten(text: &str) -> String {
     format!("{start} ... {end} ({} bytes)", text.len())
 }
 
+pub fn command(folders: &Folders) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_minching"));
+    command.arg("--state-dir").arg(folders.state());
+    command.arg("--notes-dir").arg(folders.notes());
+    command
+}
+
 pub struct Session {
     app: Child,
     lines: Receiver<String>,
-    /// The last value of each trace line, for the failure messages too.
+    /// Every trace line so far, for the failure messages too.
     seen: RefCell<Vec<String>>,
     pub window: HWND,
 }
@@ -96,11 +103,7 @@ impl Session {
         // Otherwise Windows reports scaled positions to this process.
         let _ =
             unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-        let mut app = Command::new(env!("CARGO_BIN_EXE_minching"))
-            .arg("--state-dir")
-            .arg(folders.state())
-            .arg("--notes-dir")
-            .arg(folders.notes())
+        let mut app = command(folders)
             .arg("--trace")
             .stdout(Stdio::piped())
             .spawn()
