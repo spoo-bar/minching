@@ -1,5 +1,4 @@
-use crate::store::replace_file;
-use std::fs;
+use crate::store::{is_missing, read_patiently, replace_file};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -22,9 +21,16 @@ pub struct Settings {
 
 impl Settings {
     /// A missing or damaged file, or a damaged line, falls back to the default.
-    pub fn load(path: &Path) -> Self {
+    ///
+    /// Fails when the file cannot be read now, because the defaults would open the wrong folder
+    /// and then overwrite the right one.
+    pub fn load(path: &Path) -> io::Result<Self> {
+        let contents = match read_patiently(path) {
+            Err(error) if !is_missing(&error) => return Err(error),
+            contents => String::from_utf8(contents.unwrap_or_default()).unwrap_or_default(),
+        };
         let mut settings = Self::default();
-        for line in fs::read_to_string(path).unwrap_or_default().lines() {
+        for line in contents.lines() {
             match line.split_once('=') {
                 Some(("notes_dir", dir)) if !dir.is_empty() => {
                     settings.notes_dir = Some(dir.into());
@@ -33,7 +39,7 @@ impl Settings {
                 _ => {}
             }
         }
-        settings
+        Ok(settings)
     }
     pub fn save(&self, path: &Path) -> io::Result<()> {
         replace_file(path, |file| {
@@ -73,6 +79,7 @@ fn parse_placement(value: &str) -> Option<Placement> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use tempfile::tempdir;
 
     const PLACEMENT: Placement = Placement {
@@ -87,7 +94,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("settings.ini");
         fs::write(&path, contents).unwrap();
-        Settings::load(&path)
+        Settings::load(&path).unwrap()
     }
 
     #[test]
@@ -102,7 +109,7 @@ mod tests {
             Settings::default(),
         ] {
             settings.save(&path).unwrap();
-            assert_eq!(Settings::load(&path), settings);
+            assert_eq!(Settings::load(&path).unwrap(), settings);
         }
     }
 
@@ -110,7 +117,7 @@ mod tests {
     fn a_missing_or_damaged_file_means_defaults() {
         let dir = tempdir().unwrap();
         assert_eq!(
-            Settings::load(&dir.path().join("none.ini")),
+            Settings::load(&dir.path().join("none.ini")).unwrap(),
             Settings::default()
         );
         assert_eq!(load(b"notes_dir=\xff"), Settings::default());

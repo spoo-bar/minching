@@ -21,7 +21,7 @@ use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::Performance::QueryPerformanceCounter;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::{
-    FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, KF_FLAG_DEFAULT,
+    FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, KF_FLAG_DONT_VERIFY,
     SHGetKnownFolderPath, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -61,7 +61,7 @@ pub fn appearance(settings: &UISettings) -> Result<(Mode, AccentShades)> {
 }
 
 pub fn known_folder(id: &GUID) -> Result<PathBuf> {
-    unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.map(take_path)
+    unsafe { SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None) }.map(take_path)
 }
 
 /// Turns a path that the shell allocated into an owned one.
@@ -184,7 +184,8 @@ impl SingleInstance {
         let name = HSTRING::from(format!("Minching.{:016x}", hasher.finish()));
         unsafe {
             let mutex = CreateMutexW(None, false, &name);
-            let taken = GetLastError() == ERROR_ALREADY_EXISTS;
+            // An elevated Minching denies access to its mutex, which also means that it runs.
+            let taken = GetLastError() == ERROR_ALREADY_EXISTS || mutex.is_err();
             let instance = Self {
                 name,
                 _mutex: mutex.unwrap_or_default(),

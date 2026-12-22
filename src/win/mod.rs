@@ -18,7 +18,7 @@ use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::Shell::{FOLDERID_Documents, FOLDERID_LocalAppData};
 use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG};
-use windows::core::Result;
+use windows::core::{Error, Result};
 use windows_canvas::GpuDevice;
 use windows_window::Window;
 
@@ -55,10 +55,10 @@ pub fn run() {
     }
 }
 
-struct Handover<T>(T);
-// SAFETY: used only for a new GpuDevice. Direct3D devices are free-threaded, and Direct2D's
+struct Handover(Result<GpuDevice>);
+// SAFETY: Direct3D devices are free-threaded, and Direct2D's
 // single-threaded objects may change threads as long as only one uses them at a time.
-unsafe impl<T> Send for Handover<T> {}
+unsafe impl Send for Handover {}
 
 /// The running app.
 pub struct Minching {
@@ -85,7 +85,10 @@ impl Minching {
 
         let settings_file = state_dir.join("settings.ini");
         let places = Places {
-            settings: Settings::load(&settings_file),
+            settings: Settings::load(&settings_file).map_err(|error| {
+                let message = format!("{}: {error}", settings_file.display());
+                Error::new(E_FAIL, message)
+            })?,
             settings_file,
             notes_dir: options.notes_dir,
             default_notes_dir: system::known_folder(&FOLDERID_Documents)?.join("Notes"),

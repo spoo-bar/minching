@@ -1,5 +1,5 @@
 use minching::autosave::{Autosaver, SaveStatus};
-use minching::store::{self, FileFormat, NOTE_NAME};
+use minching::store;
 use ropey::Rope;
 use std::env;
 use std::hash::{BuildHasher, RandomState};
@@ -46,7 +46,7 @@ fn a_crash_loses_at_most_a_second_and_never_tears_the_note() {
         let kill_after = Duration::from_millis(range.start + random % (range.end - range.start));
         let typed = type_and_kill(dir.path(), next_version, kill_after);
 
-        let note = store::open_note(dir.path());
+        let note = store::open_note(dir.path()).unwrap();
         assert_eq!(note.skipped, None, "round {round} left an unreadable note");
         let saved = version_of(&note.text).unwrap_or_else(|| {
             panic!(
@@ -100,7 +100,7 @@ fn type_and_kill(dir: &Path, first: u64, kill_after: Duration) -> Vec<Typed> {
 
 fn type_until_killed(dir: &Path) -> ! {
     let first: u64 = env::var(FIRST_VERSION).unwrap().parse().unwrap();
-    let saver = Autosaver::start(dir.join(NOTE_NAME), FileFormat::default(), |status| {
+    let saver = Autosaver::start(&store::open_note(dir).unwrap(), |status| {
         if let SaveStatus::Failed(reason) = status {
             eprintln!("save failed: {reason}");
         }

@@ -1,7 +1,7 @@
 //! Saves on a background thread. The thread owns the timing, so neither a slow disk nor a busy
 //! window can delay the other.
 
-use crate::store::{self, FileFormat};
+use crate::store::{self, OpenNote};
 use ropey::Rope;
 use std::io;
 use std::path::PathBuf;
@@ -14,7 +14,9 @@ const RETRY_AFTER: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SaveStatus {
-    Saved,
+    /// The file that now holds the text. Not the one that was opened if a new note's name was
+    /// taken in the meantime.
+    Saved(PathBuf),
     /// The text is still held in memory and the save is retried every second.
     Failed(String),
 }
@@ -36,16 +38,19 @@ struct Unsaved {
 
 impl Autosaver {
     /// `report` runs on the save thread after every attempt.
-    pub fn start(
-        path: PathBuf,
-        format: FileFormat,
-        report: impl Fn(SaveStatus) + Send + 'static,
-    ) -> Self {
+    pub fn start(note: &OpenNote, report: impl Fn(SaveStatus) + Send + 'static) -> Self {
         let (messages, inbox) = mpsc::channel();
+        let (mut path, mut is_new, format) = (note.path.clone(), note.is_new, note.format);
         let save = move |text: &Rope| {
-            let result = store::save(&path, text, format);
+            let result = match path.parent() {
+                Some(dir) if is_new => store::save_new(dir, text, format).map(|saved| {
+                    path = saved;
+                    is_new = false;
+                }),
+                _ => store::save(&path, text, format),
+            };
             report(match &result {
-                Ok(()) => SaveStatus::Saved,
+                Ok(()) => SaveStatus::Saved(path.clone()),
                 Err(error) => SaveStatus::Failed(error.to_string()),
             });
             result
@@ -84,7 +89,7 @@ impl Drop for Autosaver {
     }
 }
 
-fn run(inbox: &Receiver<Message>, save: impl Fn(&Rope) -> io::Result<()>) {
+fn run(inbox: &Receiver<Message>, mut save: impl FnMut(&Rope) -> io::Result<()>) {
     let mut unsaved: Option<Unsaved> = None;
     loop {
         let now = Instant::now();
@@ -130,7 +135,7 @@ mod tests {
     fn start(path: &Path) -> (Autosaver, Receiver<SaveStatus>) {
         let (sender, statuses) = mpsc::channel();
         let report = move |status| sender.send(status).unwrap();
-        let saver = Autosaver::start(path.to_owned(), FileFormat::default(), report);
+        let saver = Autosaver::start(&store::open_note(path.parent().unwrap()).unwrap(), report);
         (saver, statuses)
     }
     fn note() -> (TempDir, PathBuf) {
@@ -148,7 +153,10 @@ mod tests {
         let (saver, statuses) = start(&path);
         saver.changed("a".into());
         saver.changed("ab".into());
-        assert_eq!(statuses.recv_timeout(PATIENCE), Ok(SaveStatus::Saved));
+        assert_eq!(
+            statuses.recv_timeout(PATIENCE),
+            Ok(SaveStatus::Saved(path.clone()))
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), "ab");
         assert!(
             statuses.recv_timeout(SAVE_AFTER * 3).is_err(),
@@ -211,5 +219,20 @@ mod tests {
         while is_failure(&statuses.recv_timeout(PATIENCE).unwrap()) {}
         assert_eq!(fs::read_to_string(folder.join("Note.md")).unwrap(), "kept");
         saver.flush().unwrap();
+    }
+
+    #[test]
+    fn a_new_note_moves_aside_for_a_file_that_turned_up_later() {
+        let (dir, path) = note();
+        let (saver, statuses) = start(&path);
+        fs::write(&path, "years of notes").unwrap();
+        for text in ["new", "newer"] {
+            saver.changed(text.into());
+            saver.flush().unwrap();
+            let own = dir.path().join("Note 2.md");
+            assert_eq!(fs::read_to_string(&own).unwrap(), text);
+            assert_eq!(statuses.recv_timeout(PATIENCE), Ok(SaveStatus::Saved(own)));
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), "years of notes");
     }
 }

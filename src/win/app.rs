@@ -7,6 +7,7 @@ use crate::store::OpenNote;
 use crate::theme::Palette;
 use ropey::Rope;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
@@ -85,6 +86,7 @@ struct Drag {
 }
 
 struct Note {
+    path: PathBuf,
     folder: String,
     /// There is a file, or text that will become one within the second.
     exists: bool,
@@ -127,7 +129,7 @@ impl App {
     ) -> Self {
         let mut mouse = POINT::default();
         let _ = unsafe { GetCursorPos(&mut mouse) };
-        let save_status = Arc::new(Mutex::new(SaveStatus::Saved));
+        let save_status = Arc::new(Mutex::new(SaveStatus::Saved(note.path.clone())));
         let saver = start_saver(hwnd, &note, &save_status);
         let mut app = Self {
             hwnd,
@@ -619,6 +621,7 @@ impl App {
 
     /// Shows another note instead. Its text comes from the file, so there is nothing to save.
     pub fn open_note(&mut self, note: &OpenNote, folder: String) {
+        self.save_status = Arc::new(Mutex::new(SaveStatus::Saved(note.path.clone())));
         self.saver = start_saver(self.hwnd, note, &self.save_status);
         self.note = Note::new(note, folder);
         self.save_error = None;
@@ -652,10 +655,22 @@ impl App {
     }
 
     pub fn save_finished(&mut self) {
-        let status = self.save_status.lock().map(|status| status.clone());
+        let status = match self.save_status.lock() {
+            Ok(status) => status.clone(),
+            Err(_) => return,
+        };
         let error = match status {
-            Ok(SaveStatus::Failed(reason)) => Some(format!("Not saved: {reason}. Trying again.")),
-            _ => None,
+            SaveStatus::Failed(reason) => Some(format!("Not saved: {reason}. Trying again.")),
+            SaveStatus::Saved(path) if path != self.note.path => {
+                self.set_notice(format!(
+                    "{} already exists, so this is {}.",
+                    file_name(&self.note.path),
+                    file_name(&path)
+                ));
+                self.note.path = path;
+                None
+            }
+            SaveStatus::Saved(_) => None,
         };
         if error != self.save_error {
             self.save_error = error;
@@ -666,24 +681,23 @@ impl App {
 
 impl Note {
     fn new(note: &OpenNote, folder: String) -> Self {
-        let name = |path: &std::path::Path| {
-            path.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
-        };
         Self {
+            path: note.path.clone(),
             folder,
-            exists: note.path.exists(),
+            exists: !note.is_new,
             notice: note.skipped.as_deref().map(|skipped| {
                 format!(
                     "{} is not readable text, so this is {}.",
-                    name(skipped),
-                    name(&note.path)
+                    file_name(skipped),
+                    file_name(&note.path)
                 )
             }),
         }
     }
+}
+
+fn file_name(path: &Path) -> std::borrow::Cow<'_, str> {
+    path.file_name().unwrap_or_default().to_string_lossy()
 }
 
 #[derive(Clone, Copy)]
@@ -700,7 +714,7 @@ impl Postbox {
 
 fn start_saver(hwnd: HWND, note: &OpenNote, status: &Arc<Mutex<SaveStatus>>) -> Autosaver {
     let (window, status) = (Postbox(hwnd), Arc::clone(status));
-    Autosaver::start(note.path.clone(), note.format, move |new| {
+    Autosaver::start(note, move |new| {
         if let Ok(mut status) = status.lock() {
             *status = new;
         }

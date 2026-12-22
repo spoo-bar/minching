@@ -14,11 +14,12 @@ use crate::store::{self, OpenNote};
 use crate::theme::{Mode, Palette};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::VecDeque;
+use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
 use windows::Foundation::TypedEventHandler;
 use windows::UI::ViewManagement::UISettings;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAK, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
 };
@@ -26,7 +27,7 @@ use windows::Win32::Graphics::Gdi::{ClientToScreen, ValidateRect};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, Result};
+use windows::core::{BOOL, Error, Result};
 use windows_canvas::{GpuDevice, Vector2};
 
 const TIMER_DRAG: usize = 2;
@@ -61,14 +62,14 @@ impl Places {
             .clone()
     }
 
-    fn open_note(&self) -> (OpenNote, String) {
+    fn open_note(&self) -> io::Result<(OpenNote, String)> {
         let folder = self.notes_dir();
         let name = if folder == self.default_notes_dir {
             "Documents\\Notes".into()
         } else {
             folder.display().to_string()
         };
-        (store::open_note(&folder), name)
+        Ok((store::open_note(&folder)?, name))
     }
 }
 
@@ -113,7 +114,9 @@ impl Shell {
         let (mode, accent) = system::appearance(&colors)?;
         let palette = Palette::new(mode, &accent);
         let reduced_motion = !colors.AnimationsEnabled().unwrap_or(true);
-        let (note, folder) = places.open_note();
+        let (note, folder) = places
+            .open_note()
+            .map_err(|error| Error::new(E_FAIL, error.to_string()))?;
         let app = App::new(hwnd, fonts, palette, reduced_motion, note, folder);
         let shell = Self {
             hwnd,
@@ -246,10 +249,17 @@ impl Shell {
         let Ok(mut places) = self.places.try_borrow_mut() else {
             return;
         };
-        places.notes_dir = None;
+        let previous = (places.notes_dir.take(), places.settings.notes_dir.clone());
         places.settings.notes_dir = Some(folder);
+        let (note, folder) = match places.open_note() {
+            Ok(opened) => opened,
+            Err(error) => {
+                (places.notes_dir, places.settings.notes_dir) = previous;
+                self.with(|app| app.set_notice(format!("Not opened: {error}")));
+                return;
+            }
+        };
         let remembered = places.settings.save(&places.settings_file);
-        let (note, folder) = places.open_note();
         self.with(|app| {
             app.open_note(&note, folder);
             if let Err(error) = remembered {
