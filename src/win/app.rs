@@ -1,6 +1,7 @@
 use super::frame;
 use super::view::{Caret, Fonts, Hit, LINE_HEIGHT, View};
-use crate::autosave::{Autosaver, SaveStatus};
+use super::watch::FolderWatch;
+use crate::autosave::{Autosaver, FileEvent};
 use crate::chrome::Chrome;
 use crate::document::{Change, Document, EditKind, Selection};
 use crate::store::OpenNote;
@@ -8,7 +9,7 @@ use crate::theme::Palette;
 use ropey::Rope;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{self, Receiver};
 use std::time::Instant;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
@@ -20,7 +21,8 @@ use windows_text::TextLayout;
 pub const FOLDER_LINK: &str = "Choose another folder";
 
 pub const TIMER_CHROME: usize = 1;
-pub const WM_SAVED: u32 = WM_APP;
+pub const WM_FILE_EVENT: u32 = WM_APP;
+pub const WM_FOLDER_CHANGED: u32 = WM_APP + 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
@@ -113,7 +115,8 @@ pub struct App {
     note: Note,
     saver: Autosaver,
     save_error: Option<String>,
-    save_status: Arc<Mutex<SaveStatus>>,
+    file_events: Receiver<FileEvent>,
+    watch: Option<FolderWatch>,
     words: Option<usize>,
     pub events: Events,
 }
@@ -129,8 +132,7 @@ impl App {
     ) -> Self {
         let mut mouse = POINT::default();
         let _ = unsafe { GetCursorPos(&mut mouse) };
-        let save_status = Arc::new(Mutex::new(SaveStatus::Saved(note.path.clone())));
-        let saver = start_saver(hwnd, &note, &save_status);
+        let (saver, file_events) = start_saver(hwnd, &note);
         let mut app = Self {
             hwnd,
             doc: Document::new(&note.text),
@@ -150,7 +152,8 @@ impl App {
             note: Note::new(&note, folder),
             saver,
             save_error: None,
-            save_status,
+            file_events,
+            watch: None,
             words: None,
             events: Events::default(),
         };
@@ -259,23 +262,28 @@ impl App {
         if change.start == change.old_end && change.start == change.new_end {
             return None;
         }
+        let edit = self.text_changed(before, change);
+        self.saver.changed(edit.after.clone());
+        self.hovered = None;
+        self.update_pin();
+        self.chrome.typed();
+        self.hide_pointer();
+        self.show_caret();
+        Some(edit)
+    }
+
+    fn text_changed(&mut self, before: Rope, change: Change) -> TextEdit {
         let after = self.doc.text().clone();
         self.view.text_changed(&before, &after, change);
         self.events.layout = true;
         self.words = None;
         self.note.exists = true;
-        self.saver.changed(after.clone());
-        self.hovered = None;
-        self.update_pin();
-        self.chrome.typed();
-        self.hide_pointer();
         self.caret_moved(false);
-        self.show_caret();
-        Some(TextEdit {
+        TextEdit {
             before,
             after,
             change,
-        })
+        }
     }
 
     fn caret_moved(&mut self, upstream: bool) {
@@ -621,8 +629,9 @@ impl App {
 
     /// Shows another note instead. Its text comes from the file, so there is nothing to save.
     pub fn open_note(&mut self, note: &OpenNote, folder: String) {
-        self.save_status = Arc::new(Mutex::new(SaveStatus::Saved(note.path.clone())));
-        self.saver = start_saver(self.hwnd, note, &self.save_status);
+        (self.saver, self.file_events) = start_saver(self.hwnd, note);
+        self.watch = None;
+        self.keep_watch();
         self.note = Note::new(note, folder);
         self.save_error = None;
         self.words = None;
@@ -654,28 +663,76 @@ impl App {
         self.show_caret();
     }
 
-    pub fn save_finished(&mut self) {
-        let status = match self.save_status.lock() {
-            Ok(status) => status.clone(),
-            Err(_) => return,
-        };
-        let error = match status {
-            SaveStatus::Failed(reason) => Some(format!("Not saved: {reason}. Trying again.")),
-            SaveStatus::Saved(path) if path != self.note.path => {
-                self.set_notice(format!(
-                    "{} already exists, so this is {}.",
-                    file_name(&self.note.path),
-                    file_name(&path)
-                ));
-                self.note.path = path;
+    /// Watches the folder for changes by other programs, from as soon as there is one.
+    pub fn keep_watch(&mut self) {
+        if self.watch.as_ref().is_some_and(FolderWatch::is_running) {
+            return;
+        }
+        let window = Postbox(self.hwnd);
+        self.watch =
+            self.note.path.parent().and_then(|dir| {
+                FolderWatch::start(dir, move || window.post(WM_FOLDER_CHANGED)).ok()
+            });
+    }
+
+    /// Checks whether another program changed the note.
+    pub fn look(&self) {
+        self.saver.look();
+    }
+
+    pub fn next_file_event(&self) -> Option<FileEvent> {
+        self.file_events.try_recv().ok()
+    }
+
+    pub fn on_file_event(&mut self, event: FileEvent) {
+        let error = match event {
+            FileEvent::Failed(reason) => Some(format!("Not saved: {reason}. Trying again.")),
+            FileEvent::Saved(path) => {
+                if path != self.note.path {
+                    self.set_notice(format!(
+                        "{} already exists, so this is {}.",
+                        file_name(&self.note.path),
+                        file_name(&path)
+                    ));
+                    self.note.path = path;
+                }
+                self.keep_watch();
                 None
             }
-            SaveStatus::Saved(_) => None,
+            FileEvent::KeptBoth(copy) => {
+                self.set_notice(format!(
+                    "Another program changed {} too. Its version is in {}.",
+                    file_name(&self.note.path),
+                    file_name(&copy)
+                ));
+                return;
+            }
+            FileEvent::Changed(offer) => {
+                if let Some(text) = self.saver.accept(offer) {
+                    self.reload(&text);
+                }
+                return;
+            }
         };
         if error != self.save_error {
             self.save_error = error;
             self.redraw();
         }
+    }
+
+    fn reload(&mut self, text: &str) {
+        let before = self.doc.text().clone();
+        let change = self.doc.reload(text);
+        self.note.exists = true;
+        self.update_pin();
+        if before == *self.doc.text() {
+            return;
+        }
+        self.end_drag();
+        let edit = self.text_changed(before, change);
+        self.view.scroll_by(&self.doc, 0.0);
+        self.events.edits.push(edit);
+        self.events.selection = true;
     }
 }
 
@@ -684,7 +741,7 @@ impl Note {
         Self {
             path: note.path.clone(),
             folder,
-            exists: !note.is_new,
+            exists: note.version.is_some(),
             notice: note.skipped.as_deref().map(|skipped| {
                 format!(
                     "{} is not readable text, so this is {}.",
@@ -712,12 +769,12 @@ impl Postbox {
     }
 }
 
-fn start_saver(hwnd: HWND, note: &OpenNote, status: &Arc<Mutex<SaveStatus>>) -> Autosaver {
-    let (window, status) = (Postbox(hwnd), Arc::clone(status));
-    Autosaver::start(note, move |new| {
-        if let Ok(mut status) = status.lock() {
-            *status = new;
-        }
-        window.post(WM_SAVED);
-    })
+fn start_saver(hwnd: HWND, note: &OpenNote) -> (Autosaver, Receiver<FileEvent>) {
+    let window = Postbox(hwnd);
+    let (sender, events) = mpsc::channel();
+    let saver = Autosaver::start(note, move |event| {
+        let _ = sender.send(event);
+        window.post(WM_FILE_EVENT);
+    });
+    (saver, events)
 }

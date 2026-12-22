@@ -4,7 +4,7 @@ A notes app for Windows 11 that opens fast and shows only your text. Notes are p
 
 Version 0.1 has one window with one note, `Documents\Notes\Note.md`. It has no search, tags, links or Markdown styling yet.
 
-**Do not edit the note in another program while Minching has it open.** Minching does not notice, and its next save overwrites the other change.
+You can edit the note in another program while Minching has it open. Minching shows the change at once. If both changed the note at the same time, Minching keeps your text in `Note.md` and puts the other version beside it, in `Note (other version).md`.
 
 ## Build and test
 

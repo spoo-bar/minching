@@ -5,6 +5,7 @@ mod shell;
 mod system;
 mod tsf;
 mod view;
+mod watch;
 
 use app::Action;
 use shell::{Command, Places, Shell};

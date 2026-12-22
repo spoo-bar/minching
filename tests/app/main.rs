@@ -9,6 +9,8 @@ mod theme;
 use screen::{Area, Color, Shot, parse_color, saturation};
 use session::{Folders, PATIENCE, Session};
 use std::fs;
+use std::io::Write;
+use std::os::windows::fs::OpenOptionsExt;
 use std::thread;
 use std::time::{Duration, Instant};
 use theme::UserTheme;
@@ -152,6 +154,61 @@ fn closing_saves_the_last_keys() {
     session.type_text(" and bread");
     session.close();
     folders.expect_note("Buy milk and bread", Duration::ZERO);
+}
+
+#[test]
+fn a_change_by_another_program_appears_at_once_and_can_be_undone() {
+    let folders = Folders::with_note("one two");
+    let session = Session::launch(&folders);
+    session.wait_until_idle();
+    fs::write(folders.note(), "zero one two").unwrap();
+    session.expect_line("frame ");
+    session.type_text("!");
+    folders.expect_note("zero one two!", PATIENCE);
+    session.press(&[VK_CONTROL, VK_Z]);
+    folders.expect_note("zero one two", PATIENCE);
+    session.press(&[VK_CONTROL, VK_Z]);
+    folders.expect_note("one two", PATIENCE);
+    let files = fs::read_dir(folders.notes()).unwrap().count();
+    assert_eq!(files, 1, "a change on one side only made a copy");
+}
+
+#[test]
+fn a_note_that_another_program_creates_later_appears() {
+    let folders = Folders::new();
+    fs::create_dir(folders.notes()).unwrap();
+    let session = Session::launch(&folders);
+    session.wait_until_idle();
+    fs::write(folders.note(), "theirs").unwrap();
+    session.expect_line("frame ");
+    session.type_text("!");
+    folders.expect_note("theirs!", PATIENCE);
+    let files = fs::read_dir(folders.notes()).unwrap().count();
+    assert_eq!(files, 1, "the note was saved beside the one that appeared");
+}
+
+#[test]
+fn changes_on_both_sides_are_both_kept() {
+    let folders = Folders::with_note("both");
+    let session = Session::launch(&folders);
+    session.wait_until_idle();
+    // Nobody else can open the note while the other program holds it like this, so the typed
+    // text is certainly not saved before the other change.
+    let mut other = fs::File::options()
+        .write(true)
+        .share_mode(0)
+        .open(folders.note())
+        .unwrap();
+    session.type_text(" and ours");
+    session.expect_line("frame ");
+    other.write_all(b"both and theirs").unwrap();
+    drop(other);
+
+    folders.expect_note("both and ours", PATIENCE);
+    let copy = folders.notes().join("Note (other version).md");
+    assert_eq!(fs::read_to_string(copy).unwrap(), "both and theirs");
+    session.wait_until_idle();
+    check_only_text(&session, &Shot::take(&session, "both-kept"));
 }
 
 #[test]
