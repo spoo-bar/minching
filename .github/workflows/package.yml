@@ -1,0 +1,47 @@
+name: Package
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+  # Release runs this for a tag.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+defaults:
+  run:
+    # Named explicitly, bash stops at the first failing command, also inside a pipe.
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Every job skips pull requests from this repository, because the push already ran it.
+jobs:
+  package:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+      MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+      MSIX_PUBLISHER_NAME: ${{ vars.MSIX_PUBLISHER_NAME }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --release --bin minching
+      - run: ./packaging/build.ps1
+        shell: pwsh
+      - run: ./packaging/test.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: dist

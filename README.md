@@ -19,6 +19,6 @@ The tests press real keys, so leave the keyboard and mouse alone while they run.
 
 ## Measure the speed
 
-1. Download the `minching` artifact from the latest CI run and extract it.
+1. Download the `minching` artifact from the latest Performance run and extract it.
 2. Close Minching, then run `.\minching-perf.exe`. Leave the computer alone until it prints the results.
 3. Restart Windows, then run `.\minching-perf.exe --cold` to measure the first launch after a restart.
