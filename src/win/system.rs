@@ -1,0 +1,247 @@
+//! Small services from Windows: colours, folders, clipboard, dialogs, single instance and trace.
+
+use crate::theme::{AccentShades, Mode, Rgb};
+use std::ffi::OsString;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Write;
+use std::os::windows::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use windows::UI::ViewManagement::{UIColorType, UISettings};
+use windows::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, WPARAM,
+};
+use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+};
+use windows::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
+use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::System::Performance::QueryPerformanceCounter;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Shell::{
+    FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, KF_FLAG_DEFAULT,
+    SHGetKnownFolderPath, SIGDN_FILESYSPATH,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    ASFW_ANY, AllowSetForegroundWindow, HWND_BROADCAST, IDYES, MB_DEFBUTTON2, MB_ICONERROR,
+    MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW, PostMessageW, RegisterWindowMessageW,
+};
+use windows::core::{Error, GUID, HSTRING, PWSTR, Result, w};
+
+/// The colours Windows is set to: dark when its background colour is dark.
+pub fn appearance(settings: &UISettings) -> Result<(Mode, AccentShades)> {
+    let color = |kind| {
+        settings
+            .GetColorValue(kind)
+            .map(|color| Rgb(color.R, color.G, color.B))
+    };
+    let Rgb(r, g, b) = color(UIColorType::Background)?;
+    let (mode, shades): (_, &[_]) = if u32::from(r) + u32::from(g) + u32::from(b) < 3 * 128 {
+        (
+            Mode::Dark,
+            &[UIColorType::AccentLight2, UIColorType::AccentLight3],
+        )
+    } else {
+        (
+            Mode::Light,
+            &[
+                UIColorType::AccentDark1,
+                UIColorType::AccentDark2,
+                UIColorType::AccentDark3,
+            ],
+        )
+    };
+    let shades = shades
+        .iter()
+        .map(|&kind| color(kind))
+        .collect::<Result<_>>()?;
+    Ok((mode, AccentShades(shades)))
+}
+
+pub fn known_folder(id: &GUID) -> Result<PathBuf> {
+    unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.map(take_path)
+}
+
+/// Turns a path that the shell allocated into an owned one.
+fn take_path(path: PWSTR) -> PathBuf {
+    unsafe {
+        let owned = OsString::from_wide(path.as_wide()).into();
+        CoTaskMemFree(Some(path.0.cast()));
+        owned
+    }
+}
+
+/// Asks for a folder. `None` when the dialog was cancelled.
+pub fn pick_folder(owner: HWND) -> Option<PathBuf> {
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let options = dialog.GetOptions().ok()?;
+        dialog
+            .SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
+            .ok()?;
+        dialog.Show(Some(owner)).ok()?;
+        let folder = dialog.GetResult().ok()?;
+        folder.GetDisplayName(SIGDN_FILESYSPATH).ok().map(take_path)
+    }
+}
+
+pub fn confirm_close(owner: HWND, reason: &str) -> bool {
+    let text = HSTRING::from(format!(
+        "Minching could not save your note: {reason}. Close anyway?"
+    ));
+    let style = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2;
+    unsafe { MessageBoxW(Some(owner), &text, w!("Minching"), style) == IDYES }
+}
+
+pub fn show_start_error(error: &Error) {
+    let text = HSTRING::from(format!("Minching could not start: {}", error.message()));
+    unsafe { MessageBoxW(None, &text, w!("Minching"), MB_OK | MB_ICONERROR) };
+}
+
+/// Text in memory ends its lines with \n only.
+pub fn normalize_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+struct Clipboard;
+
+impl Clipboard {
+    /// Another program may hold the clipboard for a moment, so this tries for about 100 ms.
+    fn open(owner: HWND) -> Result<Self> {
+        let mut attempt = 0;
+        loop {
+            match unsafe { OpenClipboard(Some(owner)) } {
+                Ok(()) => return Ok(Self),
+                Err(error) if attempt == 10 => return Err(error),
+                Err(_) => attempt += 1,
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for Clipboard {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseClipboard() };
+    }
+}
+
+pub fn copy_text(owner: HWND, text: &str) -> Result<()> {
+    let wide: Vec<u16> = text
+        .replace('\n', "\r\n")
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let _clipboard = Clipboard::open(owner)?;
+    unsafe {
+        EmptyClipboard()?;
+        let memory = GlobalAlloc(GMEM_MOVEABLE, size_of_val(&wide[..]))?;
+        let target = GlobalLock(memory).cast::<u16>();
+        let stored = if target.is_null() {
+            Err(Error::from_thread())
+        } else {
+            target.copy_from_nonoverlapping(wide.as_ptr(), wide.len());
+            let _ = GlobalUnlock(memory);
+            SetClipboardData(CF_UNICODETEXT.0.into(), Some(HANDLE(memory.0)))
+        };
+        // The clipboard owns the memory only once it has accepted it.
+        stored.map(drop).inspect_err(|_| {
+            let _ = GlobalFree(Some(memory));
+        })
+    }
+}
+
+pub fn paste_text(owner: HWND) -> Option<String> {
+    let _clipboard = Clipboard::open(owner).ok()?;
+    unsafe {
+        let memory = HGLOBAL(GetClipboardData(CF_UNICODETEXT.0.into()).ok()?.0);
+        let source = GlobalLock(memory).cast::<u16>();
+        if source.is_null() {
+            return None;
+        }
+        let units = std::slice::from_raw_parts(source, GlobalSize(memory) / 2);
+        let end = units.iter().position(|&unit| unit == 0);
+        let text = String::from_utf16_lossy(&units[..end.unwrap_or(units.len())]);
+        let _ = GlobalUnlock(memory);
+        Some(normalize_newlines(&text))
+    }
+}
+
+/// Lets one window per state folder exist. A second start brings the first one forward.
+pub struct SingleInstance {
+    name: HSTRING,
+    _mutex: HANDLE,
+}
+
+impl SingleInstance {
+    /// `None` when another process already shows this state folder's note. That window has then
+    /// been asked to come forward.
+    pub fn claim(state_dir: &Path) -> Option<Self> {
+        let mut hasher = DefaultHasher::new();
+        state_dir.as_os_str().to_ascii_lowercase().hash(&mut hasher);
+        let name = HSTRING::from(format!("Minching.{:016x}", hasher.finish()));
+        unsafe {
+            let mutex = CreateMutexW(None, false, &name);
+            let taken = GetLastError() == ERROR_ALREADY_EXISTS;
+            let instance = Self {
+                name,
+                _mutex: mutex.unwrap_or_default(),
+            };
+            if taken {
+                // This process was started by the user, so it may pass on the right to come
+                // to the foreground.
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                let _ = PostMessageW(
+                    Some(HWND_BROADCAST),
+                    instance.activate_message(),
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+                return None;
+            }
+            Some(instance)
+        }
+    }
+
+    pub fn activate_message(&self) -> u32 {
+        unsafe { RegisterWindowMessageW(&self.name) }
+    }
+}
+
+/// Timing lines for the tests and the perf tool, written only with `--trace`.
+pub struct Trace;
+
+impl Trace {
+    pub fn line(&self, text: std::fmt::Arguments) {
+        let mut out = std::io::stdout().lock();
+        // The reader may be gone. The app must not care.
+        let _ = writeln!(out, "{text}");
+        let _ = out.flush();
+    }
+
+    pub fn frame(&self) {
+        let presented = ticks();
+        let _ = unsafe { DwmFlush() };
+        self.line(format_args!("frame {presented} {}", ticks()));
+    }
+
+    pub fn colors(&self, mode: Mode, Rgb(r, g, b): Rgb) {
+        let mode = match mode {
+            Mode::Light => "light",
+            Mode::Dark => "dark",
+        };
+        self.line(format_args!("mode {mode}"));
+        self.line(format_args!("caret #{r:02X}{g:02X}{b:02X}"));
+    }
+}
+
+fn ticks() -> i64 {
+    let mut ticks = 0;
+    let _ = unsafe { QueryPerformanceCounter(&mut ticks) };
+    ticks
+}

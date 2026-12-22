@@ -62,6 +62,7 @@ dependencies = [
  "unicode-segmentation",
  "windows",
  "windows-canvas",
+ "windows-core",
  "windows-numerics",
  "windows-text",
  "windows-window",

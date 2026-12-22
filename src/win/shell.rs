@@ -1,0 +1,737 @@
+//! The window procedure and the main loop's work.
+//!
+//! Window messages change small things at once and queue everything that touches the text as a
+//! [`Command`]. The main loop runs the commands when no message, text service or borrow is
+//! active. That gives edits, dialogs and notifications a place where nothing can re-enter.
+
+use super::app::{Action, App, Control, Motion, Postbox, TIMER_CHROME, WM_SAVED};
+use super::frame;
+use super::paint::Painter;
+use super::system::{self, Trace};
+use super::tsf::TextInput;
+use super::view::{Fonts, LINE_HEIGHT};
+use crate::document::EditKind;
+use crate::settings::Settings;
+use crate::store::{self, OpenNote};
+use crate::theme::{Mode, Palette};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::rc::Rc;
+use windows::Foundation::TypedEventHandler;
+use windows::UI::ViewManagement::UISettings;
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CLOAK, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
+};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, ValidateRect};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, Result};
+use windows_canvas::{GpuDevice, Vector2};
+
+const TIMER_DRAG: usize = 2;
+/// Windows changed its colours.
+const WM_COLORS: u32 = WM_APP + 1;
+
+pub enum Command {
+    Act(Action),
+    Cut,
+    Copy,
+    Paste,
+    ChooseFolder,
+    ComeForward,
+    /// Starts what the first frame does not need.
+    FinishStart,
+    Close,
+}
+
+/// Where the note and the settings live.
+pub struct Places {
+    pub settings_file: PathBuf,
+    pub settings: Settings,
+    /// From the command line. Wins over the settings.
+    pub notes_dir: Option<PathBuf>,
+    pub default_notes_dir: PathBuf,
+}
+
+impl Places {
+    fn notes_dir(&self) -> PathBuf {
+        self.notes_dir
+            .as_ref()
+            .or(self.settings.notes_dir.as_ref())
+            .unwrap_or(&self.default_notes_dir)
+            .clone()
+    }
+
+    /// Opens the note, and names its folder the way the hint shows it.
+    fn open_note(&self) -> (OpenNote, String) {
+        let folder = self.notes_dir();
+        let name = if folder == self.default_notes_dir {
+            "Documents\\Notes".into()
+        } else {
+            folder.display().to_string()
+        };
+        (store::open_note(&folder), name)
+    }
+}
+
+/// The click before this one, to recognise double and triple clicks.
+#[derive(Clone, Copy)]
+struct Click {
+    time: i32,
+    at: POINT,
+    count: u32,
+}
+
+/// What the window and the text services share. Owned by the thread of the window.
+pub struct Shell {
+    hwnd: HWND,
+    app: RefCell<App>,
+    painter: RefCell<Option<Painter>>,
+    places: RefCell<Places>,
+    text_input: OnceCell<TextInput>,
+    commands: RefCell<VecDeque<Command>>,
+    /// The main loop is dispatching a message and will look at the queue afterwards.
+    dispatching: Cell<bool>,
+    pressed: Cell<Option<Control>>,
+    last_click: Cell<Option<Click>>,
+    high_surrogate: Cell<Option<u16>>,
+    /// The window is being put in its place, with a size that already suits that monitor.
+    placing: Cell<bool>,
+    colors: UISettings,
+    mode: Cell<Mode>,
+    activate_message: u32,
+    trace: Option<Trace>,
+}
+
+impl Shell {
+    pub fn new(
+        hwnd: HWND,
+        fonts: Fonts,
+        places: Places,
+        activate_message: u32,
+        trace: Option<Trace>,
+    ) -> Result<Self> {
+        let colors = UISettings::new()?;
+        let (mode, accent) = system::appearance(&colors)?;
+        let palette = Palette::new(mode, &accent);
+        let reduced_motion = !colors.AnimationsEnabled().unwrap_or(true);
+        let (note, folder) = places.open_note();
+        let app = App::new(hwnd, fonts, palette, reduced_motion, note, folder);
+        let shell = Self {
+            hwnd,
+            app: RefCell::new(app),
+            painter: RefCell::default(),
+            places: RefCell::new(places),
+            text_input: OnceCell::new(),
+            commands: RefCell::default(),
+            dispatching: Cell::new(false),
+            pressed: Cell::new(None),
+            last_click: Cell::new(None),
+            high_surrogate: Cell::new(None),
+            placing: Cell::new(false),
+            colors,
+            mode: Cell::new(mode),
+            activate_message,
+            trace,
+        };
+        shell.apply_mode();
+        if let Some(trace) = &shell.trace {
+            trace.line(format_args!("window {}", hwnd.0 as usize));
+            trace.colors(mode, palette.caret);
+        }
+        Ok(shell)
+    }
+
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+    pub fn text_input(&self) -> Option<&TextInput> {
+        self.text_input.get()
+    }
+
+    /// `None` only if the app is in use further up the stack. The design rules that out, and
+    /// if it happens anyway a lost message is better than a crash.
+    pub fn with<R>(&self, f: impl FnOnce(&mut App) -> R) -> Option<R> {
+        self.app.try_borrow_mut().ok().map(|mut app| f(&mut app))
+    }
+
+    /// Runs `command` from the main loop, after the current message.
+    pub fn queue(&self, command: Command) {
+        self.commands.borrow_mut().push_back(command);
+        self.wake();
+    }
+
+    /// Makes the main loop look at the queue and the events, even if this message came in while
+    /// it was waiting for one.
+    pub fn wake(&self) {
+        if !self.dispatching.get() {
+            let _ = unsafe { PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0)) };
+        }
+    }
+
+    /// Handles one message from the queue, then everything it caused.
+    pub fn dispatch(self: &Rc<Self>, message: &MSG) {
+        self.dispatching.set(true);
+        let taken = self
+            .text_input()
+            .is_some_and(|input| input.takes_key(message));
+        if !taken {
+            unsafe {
+                let _ = TranslateMessage(message);
+                DispatchMessageW(message);
+            }
+        }
+        loop {
+            let next = self.commands.borrow_mut().pop_front();
+            match next {
+                Some(command) => self.run(command),
+                None => break,
+            }
+        }
+        let events = self.with(|app| std::mem::take(&mut app.events));
+        self.dispatching.set(false);
+        if let (Some(input), Some(events)) = (self.text_input(), events) {
+            input.notify(&events);
+        }
+    }
+
+    fn run(self: &Rc<Self>, command: Command) {
+        match command {
+            Command::Act(action) => self.act(action),
+            Command::Copy => {
+                self.copy_selection();
+            }
+            Command::Cut => {
+                if self.copy_selection() {
+                    self.act(Action::Insert(String::new(), EditKind::Discrete));
+                }
+            }
+            Command::Paste => {
+                if let Some(text) = system::paste_text(self.hwnd) {
+                    self.act(Action::Insert(text, EditKind::Discrete));
+                }
+            }
+            Command::ChooseFolder => self.choose_folder(),
+            Command::ComeForward => unsafe {
+                if IsIconic(self.hwnd).as_bool() {
+                    let _ = ShowWindow(self.hwnd, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(self.hwnd);
+            },
+            Command::FinishStart => self.finish_start(),
+            Command::Close => self.close(),
+        }
+    }
+
+    fn act(&self, action: Action) {
+        if let Some(input) = self.text_input() {
+            input.end_composition();
+        }
+        self.with(|app| app.act(action));
+    }
+
+    fn copy_selection(&self) -> bool {
+        let selected = self.with(|app| {
+            let range = app.selection().range();
+            (!range.is_empty()).then(|| String::from(app.text().slice(range)))
+        });
+        match selected {
+            Some(Some(text)) => system::copy_text(self.hwnd, &text).is_ok(),
+            _ => false,
+        }
+    }
+
+    fn choose_folder(&self) {
+        let Some(folder) = system::pick_folder(self.hwnd) else {
+            return;
+        };
+        let Ok(mut places) = self.places.try_borrow_mut() else {
+            return;
+        };
+        places.notes_dir = None;
+        places.settings.notes_dir = Some(folder);
+        let remembered = places.settings.save(&places.settings_file);
+        let (note, folder) = places.open_note();
+        self.with(|app| {
+            app.open_note(&note, folder);
+            if let Err(error) = remembered {
+                app.set_notice(format!("The folder will not be remembered: {error}"));
+            }
+        });
+    }
+
+    fn finish_start(self: &Rc<Self>) {
+        // Without TSF, typing still works through WM_CHAR.
+        if let Ok(input) = TextInput::activate(self) {
+            let _ = self.text_input.set(input);
+        }
+        let window = Postbox(self.hwnd);
+        let _ = self
+            .colors
+            .ColorValuesChanged(&TypedEventHandler::new(move |_, _| {
+                window.post(WM_COLORS);
+                Ok(())
+            }));
+        if let Some(trace) = &self.trace {
+            trace.line(format_args!("ready"));
+        }
+    }
+
+    fn close(&self) {
+        if let Some(input) = self.text_input() {
+            input.end_composition();
+        }
+        if let Some(Err(error)) = self.with(|app| app.flush())
+            && !system::confirm_close(self.hwnd, &error.to_string())
+        {
+            return;
+        }
+        self.save_placement();
+        let _ = unsafe { DestroyWindow(self.hwnd) };
+    }
+
+    fn save_placement(&self) {
+        let Ok(mut places) = self.places.try_borrow_mut() else {
+            return;
+        };
+        let placement = frame::placement(self.hwnd);
+        if placement != places.settings.placement {
+            places.settings.placement = placement;
+            // Losing the window position is not worth a message on the way out.
+            let _ = places.settings.save(&places.settings_file);
+        }
+    }
+
+    fn apply_mode(&self) {
+        let dark = self.mode.get() == Mode::Dark;
+        self.set_frame_attribute(DWMWA_USE_IMMERSIVE_DARK_MODE, dark);
+    }
+
+    fn colors_changed(&self) {
+        let Ok((mode, accent)) = system::appearance(&self.colors) else {
+            return;
+        };
+        let palette = Palette::new(mode, &accent);
+        let changed = self.with(|app| std::mem::replace(&mut app.palette, palette) != palette);
+        if changed != Some(true) {
+            return;
+        }
+        self.mode.set(mode);
+        self.apply_mode();
+        self.with(|app| app.redraw());
+        if let Some(trace) = &self.trace {
+            trace.colors(mode, palette.caret);
+        }
+    }
+
+    /// Shows the window with its first frame already drawn.
+    pub fn show(&self, device: impl FnOnce() -> Result<GpuDevice>) -> Result<()> {
+        let placement = self.places.borrow().settings.placement;
+        // A cloaked window is shown as far as focus and size go, but not on the screen. That
+        // avoids a flash of an empty window.
+        self.cloak(true);
+        self.placing.set(true);
+        frame::show(self.hwnd, placement)?;
+        self.placing.set(false);
+        self.with(App::go_to_end);
+        let painter = Painter::new(&device()?, self.hwnd)?;
+        self.painter.replace(Some(painter));
+        self.render()?;
+        self.cloak(false);
+        if let Some(trace) = &self.trace {
+            trace.frame();
+        }
+        self.queue(Command::FinishStart);
+        Ok(())
+    }
+
+    fn cloak(&self, hidden: bool) {
+        self.set_frame_attribute(DWMWA_CLOAK, hidden);
+    }
+
+    fn set_frame_attribute(&self, attribute: DWMWINDOWATTRIBUTE, on: bool) {
+        let on = BOOL::from(on);
+        let size = size_of::<BOOL>() as u32;
+        let _ =
+            unsafe { DwmSetWindowAttribute(self.hwnd, attribute, (&raw const on).cast(), size) };
+    }
+
+    /// Draws one frame and shows it. Rebuilds the painter once if the graphics device is lost.
+    pub fn render(&self) -> Result<()> {
+        let Ok(mut painter) = self.painter.try_borrow_mut() else {
+            return Ok(());
+        };
+        let mut result = Ok(());
+        for _ in 0..2 {
+            if painter.is_none() {
+                let device = GpuDevice::new_or_warp()?;
+                *painter = Some(Painter::new(&device, self.hwnd)?);
+            }
+            let drawn = match &mut *painter {
+                Some(painter) => self.with(|app| painter.draw(app)),
+                None => None,
+            };
+            match drawn {
+                Some(Ok(true)) | None => return Ok(()),
+                Some(Ok(false)) => {}
+                Some(Err(error)) => result = Err(error),
+            }
+            *painter = None;
+        }
+        result
+    }
+
+    fn paint(&self) {
+        let _ = unsafe { ValidateRect(Some(self.hwnd), None) };
+        if unsafe { IsIconic(self.hwnd) }.as_bool() {
+            return;
+        }
+        // Whatever comes next, a resize or a key, draws again.
+        if self.render().is_ok()
+            && let Some(trace) = &self.trace
+        {
+            trace.frame();
+        }
+        self.with(|app| app.schedule_chrome());
+    }
+
+    fn resized(&self) {
+        if unsafe { IsIconic(self.hwnd) }.as_bool() {
+            return;
+        }
+        if let Ok(mut painter) = self.painter.try_borrow_mut() {
+            // Without a painter, render() builds one that fits.
+            *painter = painter
+                .take()
+                .and_then(|painter| painter.resized(self.hwnd).ok());
+        }
+        let (width, height) = frame::client_size(self.hwnd);
+        let scale = frame::scale(self.hwnd);
+        let size = Vector2 {
+            x: width as f32 / scale,
+            y: height as f32 / scale,
+        };
+        self.with(|app| {
+            app.resize(size, scale, unsafe { IsZoomed(self.hwnd) }.as_bool());
+        });
+    }
+
+    fn track_leave(&self, flags: TRACKMOUSEEVENT_FLAGS) {
+        let mut track = TRACKMOUSEEVENT {
+            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE | flags,
+            hwndTrack: self.hwnd,
+            dwHoverTime: 0,
+        };
+        let _ = unsafe { TrackMouseEvent(&mut track) };
+    }
+
+    /// The window procedure. `None` leaves the message to Windows.
+    pub fn on_message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+        let hwnd = self.hwnd;
+        match message {
+            WM_NCCALCSIZE => return frame::calc_size(hwnd, wparam, lparam),
+            WM_NCHITTEST => return Some(frame::hit_test(hwnd, wparam, lparam)),
+            WM_GETMINMAXINFO => frame::limit_size(hwnd, lparam),
+            WM_ERASEBKGND => return Some(1),
+            WM_PAINT => self.paint(),
+            WM_SIZE => self.resized(),
+            WM_MOVE => {
+                self.with(|app| app.events.layout = true);
+                return None;
+            }
+            WM_DPICHANGED => self.dpi_changed(lparam),
+            WM_SETFOCUS | WM_KILLFOCUS => {
+                self.high_surrogate.set(None);
+                self.with(|app| {
+                    app.focused = message == WM_SETFOCUS;
+                    app.redraw();
+                });
+                return None;
+            }
+
+            WM_KEYDOWN => {
+                self.queue(key_command(wparam)?);
+            }
+            WM_CHAR => self.on_char(wparam.0 as u16),
+
+            WM_SETCURSOR if lparam.0 as u16 == HTCLIENT as u16 => {
+                self.with(|app| app.set_pointer());
+                return Some(1);
+            }
+            WM_MOUSEMOVE => self.on_mouse_move(lparam),
+            WM_LBUTTONDOWN => self.on_press(lparam),
+            WM_LBUTTONUP => self.on_release(lparam),
+            WM_CAPTURECHANGED => self.end_drag(),
+            WM_MOUSEWHEEL => self.on_wheel(wparam),
+            WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
+                self.with(|app| {
+                    let on_link = app.hovered == Some(Control::FolderLink);
+                    if on_link == (message == WM_MOUSELEAVE) {
+                        app.hover(None);
+                    }
+                });
+            }
+            WM_NCMOUSEMOVE => {
+                self.track_leave(TME_NONCLIENT);
+                let button = frame::button_for(wparam);
+                self.with(|app| {
+                    if app.mouse_moved(frame::point(lparam)) {
+                        app.hover(button);
+                    }
+                });
+                button?;
+            }
+            // Windows would draw its own old buttons if it saw these.
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
+                let button = frame::button_for(wparam)?;
+                self.pressed.set(Some(button));
+            }
+            WM_NCLBUTTONUP => {
+                let button = frame::button_for(wparam)?;
+                if self.pressed.take() == Some(button) {
+                    self.press_button(button);
+                }
+            }
+
+            WM_TIMER => self.on_timer(wparam.0),
+            WM_SAVED => {
+                self.with(App::save_finished);
+            }
+            WM_COLORS => self.colors_changed(),
+            WM_SETTINGCHANGE => {
+                self.colors_changed();
+                return None;
+            }
+
+            WM_CLOSE => self.queue(Command::Close),
+            WM_QUERYENDSESSION => {
+                // Windows then shows this app as the one that prevents the shutdown.
+                let saved = self.with(|app| app.flush().is_ok());
+                return Some(isize::from(saved != Some(false)));
+            }
+            WM_ENDSESSION if wparam.0 != 0 => {
+                self.with(|app| app.flush());
+                self.save_placement();
+            }
+            WM_DESTROY => {
+                if let Some(input) = self.text_input() {
+                    input.close();
+                }
+                if let Ok(mut painter) = self.painter.try_borrow_mut() {
+                    *painter = None;
+                }
+                unsafe { PostQuitMessage(0) };
+            }
+            _ if message == self.activate_message => self.queue(Command::ComeForward),
+            _ => return None,
+        }
+        Some(0)
+    }
+
+    fn dpi_changed(&self, lparam: LPARAM) {
+        // While this message is being handled the new size does not arrive as WM_SIZE.
+        if !self.placing.get() {
+            unsafe {
+                let RECT {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                } = *(lparam.0 as *const RECT);
+                let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+                let (width, height) = (right - left, bottom - top);
+                let _ = SetWindowPos(self.hwnd, None, left, top, width, height, flags);
+            }
+        }
+        self.resized();
+    }
+
+    fn on_char(&self, unit: u16) {
+        // A character outside the basic plane arrives as two messages.
+        let high = self.high_surrogate.take();
+        if (0xD800..0xDC00).contains(&unit) {
+            self.high_surrogate.set(Some(unit));
+            return;
+        }
+        let units = high.into_iter().chain([unit]);
+        let Some(Ok(char)) = char::decode_utf16(units).last() else {
+            return;
+        };
+        let kind = match char {
+            '\r' if !is_down(VK_CONTROL) => EditKind::Discrete,
+            '\t' if !is_down(VK_CONTROL) => EditKind::Typing,
+            _ if char.is_control() => return,
+            _ => EditKind::Typing,
+        };
+        let text = system::normalize_newlines(&char.to_string());
+        self.queue(Command::Act(Action::Insert(text, kind)));
+    }
+
+    fn on_mouse_move(&self, lparam: LPARAM) {
+        self.track_leave(TRACKMOUSEEVENT_FLAGS(0));
+        let mut screen = frame::point(lparam);
+        let _ = unsafe { ClientToScreen(self.hwnd, &mut screen) };
+        let at = frame::to_client_dips(self.hwnd, screen);
+        let dragging = self.with(|app| {
+            if !app.mouse_moved(screen) {
+                return false;
+            }
+            app.hover(app.on_folder_link(at).then_some(Control::FolderLink));
+            app.set_pointer();
+            app.dragging()
+        });
+        if dragging == Some(true) {
+            self.queue(Command::Act(Action::DragTo(at)));
+            unsafe { SetTimer(Some(self.hwnd), TIMER_DRAG, 30, None) };
+        }
+    }
+
+    fn on_press(&self, lparam: LPARAM) {
+        let mut screen = frame::point(lparam);
+        let _ = unsafe { ClientToScreen(self.hwnd, &mut screen) };
+        let at = frame::to_client_dips(self.hwnd, screen);
+        if self.with(|app| app.on_folder_link(at)) == Some(true) {
+            self.pressed.set(Some(Control::FolderLink));
+            return;
+        }
+        let clicks = self.count_click(screen);
+        unsafe { SetCapture(self.hwnd) };
+        let extend = is_down(VK_SHIFT);
+        self.queue(Command::Act(Action::Press { at, clicks, extend }));
+    }
+
+    /// 2 for a double click and 3 for a triple click.
+    fn count_click(&self, at: POINT) -> u32 {
+        unsafe {
+            let time = GetMessageTime();
+            let count = match self.last_click.get() {
+                Some(last)
+                    if time.wrapping_sub(last.time) as u32 <= GetDoubleClickTime()
+                        && (at.x - last.at.x).abs() <= GetSystemMetrics(SM_CXDOUBLECLK) / 2
+                        && (at.y - last.at.y).abs() <= GetSystemMetrics(SM_CYDOUBLECLK) / 2 =>
+                {
+                    last.count % 3 + 1
+                }
+                _ => 1,
+            };
+            self.last_click.set(Some(Click { time, at, count }));
+            count
+        }
+    }
+
+    fn on_release(&self, lparam: LPARAM) {
+        let mut screen = frame::point(lparam);
+        let _ = unsafe { ClientToScreen(self.hwnd, &mut screen) };
+        let at = frame::to_client_dips(self.hwnd, screen);
+        let _ = unsafe { ReleaseCapture() };
+        self.end_drag();
+        let pressed = self.pressed.take();
+        let on_link = self.with(|app| app.on_folder_link(at)) == Some(true);
+        if pressed == Some(Control::FolderLink) && on_link {
+            self.queue(Command::ChooseFolder);
+        }
+    }
+
+    fn end_drag(&self) {
+        let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_DRAG) };
+        self.with(App::end_drag);
+    }
+
+    fn on_wheel(&self, wparam: WPARAM) {
+        // Precise touchpads send fractions of the 120 units of one notch.
+        let notches = f32::from((wparam.0 >> 16) as i16) / 120.0;
+        let mut lines = 3u32;
+        let _ = unsafe {
+            SystemParametersInfoW(
+                SPI_GETWHEELSCROLLLINES,
+                0,
+                Some((&raw mut lines).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        };
+        self.with(|app| {
+            let notch = if lines == u32::MAX {
+                // WHEEL_PAGESCROLL: one page for each notch.
+                app.view().page()
+            } else {
+                lines as f32 * LINE_HEIGHT
+            };
+            app.scroll(-notches * notch);
+        });
+    }
+
+    fn on_timer(&self, timer: usize) {
+        if timer == TIMER_CHROME {
+            let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_CHROME) };
+            self.with(|app| app.redraw());
+        } else if timer == TIMER_DRAG {
+            match self.with(App::drag_scroll) {
+                Some(Some(at)) => self.queue(Command::Act(Action::DragTo(at))),
+                _ => {
+                    let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_DRAG) };
+                }
+            }
+        }
+    }
+
+    fn press_button(&self, button: Control) {
+        let command = match button {
+            Control::Minimize => SC_MINIMIZE,
+            Control::Maximize if unsafe { IsZoomed(self.hwnd) }.as_bool() => SC_RESTORE,
+            Control::Maximize => SC_MAXIMIZE,
+            Control::Close => SC_CLOSE,
+            Control::FolderLink => return,
+        };
+        let command = WPARAM(command as usize);
+        let _ = unsafe { PostMessageW(Some(self.hwnd), WM_SYSCOMMAND, command, LPARAM(0)) };
+    }
+}
+
+fn is_down(key: VIRTUAL_KEY) -> bool {
+    unsafe { GetKeyState(key.0.into()) < 0 }
+}
+
+/// The command for a key that is not text.
+fn key_command(key: WPARAM) -> Option<Command> {
+    // Ctrl with Alt is AltGr, which types characters.
+    if is_down(VK_MENU) {
+        return None;
+    }
+    let (ctrl, shift) = (is_down(VK_CONTROL), is_down(VK_SHIFT));
+    let motion = match (VIRTUAL_KEY(key.0 as u16), ctrl) {
+        (VK_LEFT, false) => Some(Motion::Left),
+        (VK_LEFT, true) => Some(Motion::WordLeft),
+        (VK_RIGHT, false) => Some(Motion::Right),
+        (VK_RIGHT, true) => Some(Motion::WordRight),
+        (VK_HOME, false) => Some(Motion::LineStart),
+        (VK_HOME, true) => Some(Motion::Start),
+        (VK_END, false) => Some(Motion::LineEnd),
+        (VK_END, true) => Some(Motion::End),
+        (VK_UP, false) => Some(Motion::Up),
+        (VK_DOWN, false) => Some(Motion::Down),
+        (VK_PRIOR, false) => Some(Motion::PageUp),
+        (VK_NEXT, false) => Some(Motion::PageDown),
+        _ => None,
+    };
+    if let Some(motion) = motion {
+        let extend = shift;
+        return Some(Command::Act(Action::Move { motion, extend }));
+    }
+    Some(match (VIRTUAL_KEY(key.0 as u16), ctrl, shift) {
+        (VK_BACK, false, _) => Command::Act(Action::Delete(Motion::Left)),
+        (VK_BACK, true, false) => Command::Act(Action::Delete(Motion::WordLeft)),
+        (VK_DELETE, false, false) => Command::Act(Action::Delete(Motion::Right)),
+        (VK_DELETE, true, false) => Command::Act(Action::Delete(Motion::WordRight)),
+        (VK_DELETE, false, true) | (VK_X, true, false) => Command::Cut,
+        (VK_INSERT, true, false) | (VK_C, true, false) => Command::Copy,
+        (VK_INSERT, false, true) | (VK_V, true, false) => Command::Paste,
+        (VK_A, true, false) => Command::Act(Action::SelectAll),
+        (VK_Z, true, false) => Command::Act(Action::Undo),
+        (VK_Z, true, true) | (VK_Y, true, false) => Command::Act(Action::Redo),
+        _ => return None,
+    })
+}
