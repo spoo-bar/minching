@@ -1,0 +1,63 @@
+# Installs what build.ps1 made, starts it and removes it again. It changes the certificate
+# store and installs apps, so it runs only on a CI machine.
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+Set-Location (Split-Path $PSScriptRoot)
+if (-not $env:CI) { throw 'This runs only in CI' }
+
+function Wait-Until($what, [scriptblock]$condition) {
+    foreach ($attempt in 1..300) {
+        if (& $condition) { return }
+        Start-Sleep -Milliseconds 100
+    }
+    throw "Timed out waiting until $what"
+}
+
+function Wait-Window {
+    Wait-Until 'Minching shows its window' {
+        Get-Process minching -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0
+    }
+    Get-Process minching
+}
+
+function Invoke-Setup($exe, $arguments) {
+    $setup = Start-Process $exe $arguments -PassThru
+    if (-not $setup.WaitForExit(120000)) { throw "$exe did not finish" }
+    if ($setup.ExitCode -ne 0) { throw "$exe failed with $($setup.ExitCode)" }
+}
+
+$silent = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+$installed = "$env:LOCALAPPDATA\Programs\Minching"
+
+Write-Host 'Installer: install and start'
+Invoke-Setup dist\Minching-Setup.exe $silent
+Start-Process "$installed\minching.exe"
+$first = Wait-Window
+
+Write-Host 'Installer: update while Minching runs'
+Invoke-Setup dist\Minching-Setup.exe $silent
+Wait-Until 'the update closes Minching' { $first.HasExited }
+
+Write-Host 'Installer: uninstall'
+Invoke-Setup "$installed\unins000.exe" $silent
+Wait-Until 'the exe is gone' { -not (Test-Path "$installed\minching.exe") }
+
+Write-Host 'MSIX: sign with a throwaway certificate, install and start'
+$manifest = [xml](Get-Content -Raw target\msix\AppxManifest.xml)
+$publisher = $manifest.Package.Identity.Publisher
+$certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject $publisher `
+    -CertStoreLocation Cert:\CurrentUser\My
+Export-Certificate -Cert $certificate -FilePath target\test.cer | Out-Null
+Import-Certificate -FilePath target\test.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+$signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" |
+    Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+# A copy, so that the package for the Store stays unsigned.
+Copy-Item dist\Minching.msix target\test.msix
+& $signtool.FullName sign /fd SHA256 /sha1 $certificate.Thumbprint target\test.msix
+Add-AppxPackage target\test.msix
+$package = Get-AppxPackage $manifest.Package.Identity.Name
+Start-Process "shell:AppsFolder\$($package.PackageFamilyName)!Minching"
+$process = Wait-Window
+if (-not $process.Path.StartsWith($package.InstallLocation)) { throw "Started $($process.Path)" }
+Stop-Process -Id $process.Id
+Remove-AppxPackage $package.PackageFullName

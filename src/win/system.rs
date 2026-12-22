@@ -14,6 +14,7 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTask
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
@@ -25,10 +26,11 @@ use windows::Win32::UI::Shell::{
     SHGetKnownFolderPath, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, HWND_BROADCAST, IDYES, MB_DEFBUTTON2, MB_ICONERROR,
-    MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW, PostMessageW, RegisterWindowMessageW,
+    ASFW_ANY, AllowSetForegroundWindow, HWND_BROADCAST, ICON_BIG, IDYES, LoadIconW, MB_DEFBUTTON2,
+    MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW, PostMessageW,
+    RegisterWindowMessageW, SendMessageW, WM_SETICON,
 };
-use windows::core::{Error, GUID, HSTRING, PWSTR, Result, w};
+use windows::core::{Error, GUID, HSTRING, PCWSTR, PWSTR, Result, w};
 
 /// The colours Windows is set to: dark when its background colour is dark.
 pub fn appearance(settings: &UISettings) -> Result<(Mode, AccentShades)> {
@@ -58,6 +60,20 @@ pub fn appearance(settings: &UISettings) -> Result<(Mode, AccentShades)> {
         .map(|&kind| color(kind))
         .collect::<Result<_>>()?;
     Ok((mode, AccentShades(shades)))
+}
+
+/// Gives the window the icon of the exe, for the taskbar and Alt+Tab.
+pub fn set_window_icon(window: HWND) {
+    unsafe {
+        let Ok(module) = GetModuleHandleW(None) else {
+            return;
+        };
+        // 1 is the icon's number in assets/minching.rc. The test binaries have no icon.
+        if let Ok(icon) = LoadIconW(Some(module.into()), PCWSTR(std::ptr::without_provenance(1))) {
+            let big = WPARAM(ICON_BIG as usize);
+            SendMessageW(window, WM_SETICON, Some(big), Some(LPARAM(icon.0 as isize)));
+        }
+    }
 }
 
 pub fn known_folder(id: &GUID) -> Result<PathBuf> {
@@ -168,6 +184,12 @@ pub fn paste_text(owner: HWND) -> Option<String> {
         let _ = GlobalUnlock(memory);
         Some(normalize_newlines(&text))
     }
+}
+
+/// Exists while any Minching runs, so that the uninstaller can wait for it to close.
+/// packaging/installer/minching.iss names it too.
+pub fn mark_running() -> HANDLE {
+    unsafe { CreateMutexW(None, false, w!("Minching.Running")) }.unwrap_or_default()
 }
 
 pub struct SingleInstance {

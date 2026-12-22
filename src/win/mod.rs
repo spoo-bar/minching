@@ -14,7 +14,7 @@ use std::rc::{Rc, Weak};
 use std::thread;
 use system::{SingleInstance, Trace};
 use tsf::TextInput;
-use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{E_FAIL, HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::Shell::{FOLDERID_Documents, FOLDERID_LocalAppData};
 use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG};
@@ -66,6 +66,7 @@ pub struct Minching {
     _window: Window,
     shell: Rc<Shell>,
     _instance: SingleInstance,
+    _running: HANDLE,
 }
 
 impl Minching {
@@ -104,6 +105,7 @@ impl Minching {
                 shell.on_message(message, WPARAM(wparam), LPARAM(lparam))
             })
             .create()?;
+        system::set_window_icon(HWND(window.hwnd()));
         let shell = Rc::new(Shell::new(
             HWND(window.hwnd()),
             fonts.join().unwrap_or(Err(E_FAIL.into()))?,
@@ -117,6 +119,7 @@ impl Minching {
             _window: window,
             shell,
             _instance: instance,
+            _running: system::mark_running(),
         }))
     }
 

@@ -92,3 +92,49 @@ jobs:
           args=()
           if [ -f "$baseline" ]; then args=(--baseline "$baseline"); fi
           target/release/minching-perf.exe "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  package:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+      MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+      MSIX_PUBLISHER_NAME: ${{ vars.MSIX_PUBLISHER_NAME }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --release --bin minching
+      - run: ./packaging/build.ps1
+        shell: pwsh
+      - run: ./packaging/test.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: dist
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [lint, test, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag names the version
+        run: grep -qx "version = \"${TAG#v}\"" Cargo.toml
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: dist
+      # The website links to this file name. The MSIX is left out: it goes to the Store by hand.
+      - name: Publish the installer
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --generate-notes
+          gh release upload "$TAG" dist/Minching-Setup.exe --clobber
