@@ -1,23 +1,20 @@
-"""Draws the app icon and writes every size of it. Needs Pillow: python packaging/icons.py"""
+"""Draws every size of the app icon from its SVGs. Needs: pip install pillow resvg-py"""
 
+from io import BytesIO
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+import resvg_py
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
-CANVAS = 1024
 
 
 def draw(size):
-    image = Image.new("RGBA", (CANVAS, CANVAS))
-    pen = ImageDraw.Draw(image)
-    pen.rounded_rectangle((32, 32, 991, 991), radius=224, fill="#f6f1e7")
-    pen.rounded_rectangle((34, 34, 989, 989), radius=222, outline="#d8cfbd", width=8)
-    # A line of text with the caret at its end, and a longer line below it.
-    pen.rounded_rectangle((200, 342, 560, 438), radius=48, fill="#2b2b33")
-    pen.rounded_rectangle((632, 240, 720, 540), radius=44, fill="#2f6fde")
-    pen.rounded_rectangle((200, 624, 824, 720), radius=48, fill="#2b2b33")
-    return image.resize((size, size), Image.LANCZOS)
+    # The stars, wings and antennae blur at small sizes, so those have a simpler drawing.
+    name = "minching-small.svg" if size <= 24 else "minching.svg"
+    svg = (ROOT / "assets" / name).read_text(encoding="utf-8")
+    png = resvg_py.svg_to_bytes(svg_string=svg, width=size, height=size)
+    return Image.open(BytesIO(bytes(png))).convert("RGBA")
 
 
 def main():
