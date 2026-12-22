@@ -1,4 +1,4 @@
-use minching::autosave::{Autosaver, SaveStatus};
+use minching::autosave::{Autosaver, FileEvent};
 use minching::store;
 use ropey::Rope;
 use std::env;
@@ -101,7 +101,7 @@ fn type_and_kill(dir: &Path, first: u64, kill_after: Duration) -> Vec<Typed> {
 fn type_until_killed(dir: &Path) -> ! {
     let first: u64 = env::var(FIRST_VERSION).unwrap().parse().unwrap();
     let saver = Autosaver::start(&store::open_note(dir).unwrap(), |status| {
-        if let SaveStatus::Failed(reason) = status {
+        if let FileEvent::Failed(reason) = status {
             eprintln!("save failed: {reason}");
         }
     });

@@ -1,6 +1,7 @@
 use ropey::Rope;
 use std::ffi::OsString;
 use std::fs::{self, File};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -23,13 +24,33 @@ pub struct FileFormat {
     pub byte_order_mark: bool,
 }
 
+/// Tells two contents of a file apart without keeping either in memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Version(u64);
+
+impl Version {
+    fn of(bytes: &[u8]) -> Self {
+        let mut hasher = DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        Self(hasher.finish())
+    }
+}
+
+/// What a file held when it was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Contents {
+    pub text: String,
+    pub format: FileFormat,
+    pub version: Version,
+}
+
 #[derive(Debug)]
 pub struct OpenNote {
     pub path: PathBuf,
     pub text: String,
     pub format: FileFormat,
-    /// There was no file, so the first save must not replace one.
-    pub is_new: bool,
+    /// `None` when there was no file, so the first save must not replace one.
+    pub version: Option<Version>,
     /// A file that exists but cannot be read as UTF-8. It is left alone and a new name is used.
     pub skipped: Option<PathBuf>,
 }
@@ -42,13 +63,13 @@ pub fn open_note(dir: &Path) -> io::Result<OpenNote> {
     let mut skipped = None;
     for path in names(dir) {
         let contents = match read_patiently(&path) {
-            Ok(bytes) => String::from_utf8(bytes).ok(),
+            Ok(bytes) => decode(bytes),
             Err(error) if is_missing(&error) => {
                 return Ok(OpenNote {
                     path,
                     text: String::new(),
                     format: FileFormat::default(),
-                    is_new: true,
+                    version: None,
                     skipped,
                 });
             }
@@ -59,12 +80,11 @@ pub fn open_note(dir: &Path) -> io::Result<OpenNote> {
             }
         };
         if let Some(contents) = contents {
-            let (text, format) = parse(&contents);
             return Ok(OpenNote {
                 path,
-                text,
-                format,
-                is_new: false,
+                text: contents.text,
+                format: contents.format,
+                version: Some(contents.version),
                 skipped,
             });
         }
@@ -73,12 +93,32 @@ pub fn open_note(dir: &Path) -> io::Result<OpenNote> {
     unreachable!("there is always another name")
 }
 
+/// Reads the note again. `None` when it is missing or not readable as UTF-8.
+pub fn read_note(path: &Path) -> io::Result<Option<Contents>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(decode(bytes)),
+        Err(error) if is_missing(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// Note.md, Note 2.md, Note 3.md and so on.
 fn names(dir: &Path) -> impl Iterator<Item = PathBuf> {
     let others = (2u64..).map(|number| format!("Note {number}.md"));
     std::iter::once(NOTE_NAME.to_owned())
         .chain(others)
         .map(move |name| dir.join(name))
+}
+
+/// For Note.md: Note (other version).md, Note (other version 2).md and so on.
+fn copy_names(path: &Path) -> impl Iterator<Item = PathBuf> {
+    let stem = path.file_stem().unwrap_or_default().to_owned();
+    let numbers = std::iter::once(String::new()).chain((2u64..).map(|number| format!(" {number}")));
+    numbers.map(move |number| {
+        let mut name = stem.clone();
+        name.push(format!(" (other version{number}).md"));
+        path.with_file_name(name)
+    })
 }
 
 /// Waits up to a second for a file that another program holds for a moment.
@@ -101,20 +141,90 @@ pub(crate) fn is_missing(error: &io::Error) -> bool {
     )
 }
 
-/// Saves a new note in `dir` under the first free name, and returns that name. A file can turn
-/// up after the note was opened, for example when a USB drive is plugged in.
-pub fn save_new(dir: &Path, text: &Rope, format: FileFormat) -> io::Result<PathBuf> {
+#[derive(Debug, PartialEq, Eq)]
+pub struct Saved {
+    pub path: PathBuf,
+    pub version: Version,
+    /// Where the versions went that another program had saved in the meantime.
+    pub copies: Vec<PathBuf>,
+}
+
+/// Saves a new note in `dir` under the first free name. A file can turn up after the note was
+/// opened, for example when a USB drive is plugged in.
+pub fn save_new(dir: &Path, text: &Rope, format: FileFormat) -> io::Result<Saved> {
+    let bytes = encode(text, format)?;
     for path in names(dir) {
-        if put_file(&path, Existing::Keep, |file| write_note(file, text, format))? {
-            return Ok(path);
+        if Draft::write(&path, |file| file.write_all(&bytes))?.keep_existing()? {
+            return Ok(Saved {
+                path,
+                version: Version::of(&bytes),
+                copies: Vec::new(),
+            });
         }
     }
     unreachable!("there is always another name")
 }
 
 /// Replaces `path` in one step: after a crash or power cut it holds the old or the new text.
-pub fn save(path: &Path, text: &Rope, format: FileFormat) -> io::Result<()> {
-    replace_file(path, |file| write_note(file, text, format))
+///
+/// `known` is the version that `text` is based on. If the file holds anything else by now,
+/// another program changed it, and that version is copied beside it first.
+pub fn save(path: &Path, text: &Rope, format: FileFormat, mut known: Version) -> io::Result<Saved> {
+    let bytes = encode(text, format)?;
+    let version = Version::of(&bytes);
+    let draft = Draft::write(path, |file| file.write_all(&bytes))?;
+    let mut copies = Vec::new();
+    // Read as late as possible, and again after a copy, because writing one takes a while.
+    while let Some(theirs) = read_if_there(path)? {
+        let found = Version::of(&theirs);
+        if found == known || found == version {
+            break;
+        }
+        copies.push(save_copy(path, &theirs)?);
+        known = found;
+    }
+    draft.replace_existing()?;
+    Ok(Saved {
+        path: path.to_owned(),
+        version,
+        copies,
+    })
+}
+
+/// A retried save finds the copy that the failed one made, instead of making another.
+fn save_copy(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    for copy in copy_names(path) {
+        if Draft::write(&copy, |file| file.write_all(bytes))?.keep_existing()?
+            || fs::read(&copy).is_ok_and(|existing| existing == bytes)
+        {
+            return Ok(copy);
+        }
+    }
+    unreachable!("there is always another name")
+}
+
+fn read_if_there(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match read_patiently(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if is_missing(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn encode(text: &Rope, format: FileFormat) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(text.len_bytes());
+    write_note(&mut bytes, text, format)?;
+    Ok(bytes)
+}
+
+fn decode(bytes: Vec<u8>) -> Option<Contents> {
+    let version = Version::of(&bytes);
+    let (text, format) = parse(&String::from_utf8(bytes).ok()?);
+    Some(Contents {
+        text,
+        format,
+        version,
+    })
 }
 
 fn write_note(file: &mut impl Write, text: &Rope, format: FileFormat) -> io::Result<()> {
@@ -163,7 +273,7 @@ pub(crate) fn replace_file(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
 ) -> io::Result<()> {
-    put_file(path, Existing::Replace, write).map(drop)
+    Draft::write(path, write)?.replace_existing()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -172,37 +282,49 @@ enum Existing {
     Keep,
 }
 
-/// Returns `false` if a file was in the way and had to be kept.
-fn put_file(
-    path: &Path,
-    existing: Existing,
-    write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
-) -> io::Result<bool> {
-    // A link stays a link: its target is what gets replaced.
-    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    if let Some(dir) = target.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let mut name = OsString::from(".");
-    name.push(target.file_name().ok_or(io::ErrorKind::InvalidInput)?);
-    name.push(".tmp");
-    let temp = target.with_file_name(name);
+/// A complete file beside its target, on the disk but not yet in place. Dropping it removes it.
+struct Draft {
+    temp: PathBuf,
+    target: PathBuf,
+}
 
-    let result = write_to_disk(&temp, write).and_then(|()| {
-        match move_into_place(&temp, &target, existing) {
-            Err(error)
-                if existing == Existing::Keep && error.kind() == io::ErrorKind::AlreadyExists =>
-            {
-                Ok(false)
-            }
+impl Draft {
+    fn write(
+        path: &Path,
+        write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        // A link stays a link: its target is what gets replaced.
+        let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        if let Some(dir) = target.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let mut name = OsString::from(".");
+        name.push(target.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+        name.push(".tmp");
+        let temp = target.with_file_name(name);
+        let draft = Self { temp, target };
+        write_to_disk(&draft.temp, write)?;
+        Ok(draft)
+    }
+
+    fn replace_existing(self) -> io::Result<()> {
+        move_into_place(&self.temp, &self.target, Existing::Replace)
+    }
+
+    /// Returns `false` if a file was in the way and had to be kept.
+    fn keep_existing(self) -> io::Result<bool> {
+        match move_into_place(&self.temp, &self.target, Existing::Keep) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
             result => result.map(|()| true),
         }
-    });
-    if !matches!(result, Ok(true)) {
-        // The error that matters is the first one.
-        let _ = fs::remove_file(&temp);
     }
-    result
+}
+
+impl Drop for Draft {
+    fn drop(&mut self) {
+        // It is gone already once it has been moved into place.
+        let _ = fs::remove_file(&self.temp);
+    }
 }
 
 fn write_to_disk(
@@ -261,6 +383,15 @@ mod tests {
         byte_order_mark: false,
     };
 
+    /// Saves text that is based on what the file holds now.
+    fn save_over(path: &Path, text: &str, format: FileFormat) -> io::Result<Saved> {
+        let known = Version::of(&fs::read(path).unwrap_or_default());
+        save(path, &Rope::from_str(text), format, known)
+    }
+    fn read(path: &Path) -> String {
+        fs::read_to_string(path).unwrap()
+    }
+
     fn files(dir: &Path) -> Vec<String> {
         let mut names: Vec<_> = fs::read_dir(dir)
             .unwrap()
@@ -287,12 +418,8 @@ mod tests {
         let root = tempdir().unwrap();
         let dir = root.path().join("Documents").join("Notes");
         let path = dir.join(NOTE_NAME);
-        save(
-            &path,
-            &Rope::from_str("küche 仮名\n"),
-            FileFormat::default(),
-        )
-        .unwrap();
+        let saved = save_new(&dir, &Rope::from_str("küche 仮名\n"), FileFormat::default()).unwrap();
+        assert_eq!(saved.path, path);
         assert_eq!(fs::read(&path).unwrap(), "küche 仮名\n".as_bytes());
         assert_eq!(files(&dir), ["Note.md"]);
     }
@@ -311,7 +438,7 @@ mod tests {
             fs::write(&path, original).unwrap();
             let note = open_note(dir.path()).unwrap();
             assert!(!note.text.contains(['\r', '\u{feff}']));
-            save(&note.path, &Rope::from_str(&note.text), note.format).unwrap();
+            save_over(&note.path, &note.text, note.format).unwrap();
             assert_eq!(fs::read_to_string(&path).unwrap(), original);
         }
     }
@@ -333,7 +460,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join(NOTE_NAME);
         let line = "Eine Zeile mit Umlauten: äöü.\n";
-        save(&path, &Rope::from_str(&line.repeat(50_000)), CRLF).unwrap();
+        save_over(&path, &line.repeat(50_000), CRLF).unwrap();
         let expected = line.replace('\n', "\r\n").repeat(50_000);
         assert!(fs::read_to_string(&path).unwrap() == expected);
     }
@@ -363,7 +490,7 @@ mod tests {
         fs::write(&not_a_folder, "a file").unwrap();
         let note = open_note(&not_a_folder).unwrap();
         assert_eq!(note.text, "");
-        assert!(save(&note.path, &Rope::from_str("x"), note.format).is_err());
+        assert!(save_new(&not_a_folder, &Rope::from_str("x"), note.format).is_err());
         assert_eq!(fs::read_to_string(&not_a_folder).unwrap(), "a file");
     }
 
@@ -373,7 +500,7 @@ mod tests {
         let path = dir.path().join(NOTE_NAME);
         fs::create_dir(&path).unwrap();
         fs::write(path.join("old"), "old").unwrap();
-        assert!(save(&path, &Rope::from_str("new"), FileFormat::default()).is_err());
+        assert!(save_over(&path, "new", FileFormat::default()).is_err());
         assert_eq!(fs::read_to_string(path.join("old")).unwrap(), "old");
         assert_eq!(files(dir.path()), ["Note.md"]);
     }
@@ -386,7 +513,7 @@ mod tests {
         let link = dir.path().join(NOTE_NAME);
         fs::write(&target, "old").unwrap();
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        save(&link, &Rope::from_str("new"), FileFormat::default()).unwrap();
+        save_over(&link, "new", FileFormat::default()).unwrap();
         assert!(link.symlink_metadata().unwrap().is_symlink());
         assert_eq!(fs::read_to_string(&target).unwrap(), "new");
     }
@@ -394,16 +521,73 @@ mod tests {
     #[test]
     fn a_new_note_never_replaces_a_file_that_turned_up_later() {
         let dir = tempdir().unwrap();
-        assert!(open_note(dir.path()).unwrap().is_new);
+        assert_eq!(open_note(dir.path()).unwrap().version, None);
         fs::write(dir.path().join("Note.md"), "years of notes").unwrap();
         fs::create_dir(dir.path().join("Note 2.md")).unwrap();
 
-        let saved = save_new(dir.path(), &Rope::from_str("new"), FileFormat::default()).unwrap();
+        let saved = save_new(dir.path(), &Rope::from_str("new"), FileFormat::default())
+            .unwrap()
+            .path;
         assert_eq!(saved, dir.path().join("Note 3.md"));
         assert_eq!(fs::read_to_string(&saved).unwrap(), "new");
         let old = open_note(dir.path()).unwrap();
-        assert_eq!((old.text.as_str(), old.is_new), ("years of notes", false));
+        assert_eq!(old.text, "years of notes");
         assert_eq!(files(dir.path()), ["Note 2.md", "Note 3.md", "Note.md"]);
+    }
+
+    #[test]
+    fn a_version_from_another_program_is_copied_before_it_is_replaced() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(NOTE_NAME);
+        fs::write(&path, "both").unwrap();
+        let known = open_note(dir.path()).unwrap().version.unwrap();
+        // Not UTF-8, so only an exact copy of the bytes keeps it.
+        fs::write(&path, b"theirs \xff").unwrap();
+
+        let ours = Rope::from_str("ours");
+        let saved = save(&path, &ours, FileFormat::default(), known).unwrap();
+        let copy = dir.path().join("Note (other version).md");
+        assert_eq!(saved.copies, std::slice::from_ref(&copy));
+        assert_eq!(read(&path), "ours");
+        assert_eq!(fs::read(&copy).unwrap(), b"theirs \xff");
+
+        let again = Rope::from_str("ours again");
+        let saved = save(&path, &again, FileFormat::default(), saved.version).unwrap();
+        assert!(saved.copies.is_empty());
+
+        fs::write(&path, "theirs again").unwrap();
+        save(&path, &ours, FileFormat::default(), saved.version).unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), b"theirs \xff");
+        let second = dir.path().join("Note (other version 2).md");
+        assert_eq!(read(&second), "theirs again");
+        assert_eq!(files(dir.path()).len(), 3);
+    }
+
+    #[test]
+    fn a_retried_save_does_not_copy_the_same_version_twice() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(NOTE_NAME);
+        fs::write(&path, "both").unwrap();
+        let known = open_note(dir.path()).unwrap().version.unwrap();
+        for _ in 0..2 {
+            fs::write(&path, "theirs").unwrap();
+            save(&path, &Rope::from_str("ours"), FileFormat::default(), known).unwrap();
+        }
+        assert_eq!(files(dir.path()), ["Note (other version).md", "Note.md"]);
+    }
+
+    #[test]
+    fn a_deleted_note_is_saved_again_and_the_same_text_is_no_conflict() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(NOTE_NAME);
+        fs::write(&path, "both").unwrap();
+        let known = open_note(dir.path()).unwrap().version.unwrap();
+        let ours = Rope::from_str("ours");
+        fs::remove_file(&path).unwrap();
+        save(&path, &ours, FileFormat::default(), known).unwrap();
+        assert_eq!(read(&path), "ours");
+        save(&path, &ours, FileFormat::default(), known).unwrap();
+        assert_eq!(files(dir.path()), ["Note.md"]);
     }
 
     #[cfg(windows)]

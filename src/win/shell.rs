@@ -2,12 +2,15 @@
 //! [`Command`]. The main loop runs the commands when no message, text service or borrow is
 //! active. That gives edits, dialogs and notifications a place where nothing can re-enter.
 
-use super::app::{Action, App, Control, Motion, Postbox, TIMER_CHROME, WM_SAVED};
+use super::app::{
+    Action, App, Control, Motion, Postbox, TIMER_CHROME, WM_FILE_EVENT, WM_FOLDER_CHANGED,
+};
 use super::frame;
 use super::paint::Painter;
 use super::system::{self, Trace};
 use super::tsf::TextInput;
 use super::view::{Fonts, LINE_HEIGHT};
+use crate::autosave::FileEvent;
 use crate::document::EditKind;
 use crate::settings::Settings;
 use crate::store::{self, OpenNote};
@@ -41,6 +44,7 @@ pub enum Command {
     Paste,
     ChooseFolder,
     ComeForward,
+    TakeFileEvents,
     FinishStart,
     Close,
 }
@@ -219,6 +223,7 @@ impl Shell {
                 }
                 let _ = SetForegroundWindow(self.hwnd);
             },
+            Command::TakeFileEvents => self.take_file_events(),
             Command::FinishStart => self.finish_start(),
             Command::Close => self.close(),
         }
@@ -229,6 +234,17 @@ impl Shell {
             input.end_composition();
         }
         self.with(|app| app.act(action));
+    }
+
+    fn take_file_events(&self) {
+        while let Some(Some(event)) = self.with(|app| app.next_file_event()) {
+            // A new text would pull the old one out from under an unfinished word. Ending the
+            // word can count as typing, and then the window keeps its text.
+            if let (FileEvent::Changed(_), Some(input)) = (&event, self.text_input()) {
+                input.end_composition();
+            }
+            self.with(|app| app.on_file_event(event));
+        }
     }
 
     fn copy_selection(&self) -> bool {
@@ -273,6 +289,7 @@ impl Shell {
         if let Ok(input) = TextInput::activate(self) {
             let _ = self.text_input.set(input);
         }
+        self.with(App::keep_watch);
         let window = Postbox(self.hwnd);
         let _ = self
             .colors
@@ -465,6 +482,11 @@ impl Shell {
                 self.high_surrogate.set(None);
                 self.with(|app| {
                     app.focused = message == WM_SETFOCUS;
+                    if app.focused {
+                        // For folders where Windows reports no changes, such as some network
+                        // drives.
+                        app.look();
+                    }
                     app.redraw();
                 });
                 return None;
@@ -509,8 +531,9 @@ impl Shell {
             }
 
             WM_TIMER => self.on_timer(wparam.0),
-            WM_SAVED => {
-                self.with(App::save_finished);
+            WM_FILE_EVENT => self.queue(Command::TakeFileEvents),
+            WM_FOLDER_CHANGED => {
+                self.with(|app| app.look());
             }
             WM_COLORS => self.colors_changed(),
             WM_SETTINGCHANGE => {

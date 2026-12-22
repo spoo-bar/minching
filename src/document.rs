@@ -162,6 +162,31 @@ impl Document {
         Some(change)
     }
 
+    /// Takes over a text that came from outside the window, as one undo step. The selection stays
+    /// with the text around it.
+    pub fn reload(&mut self, text: &str) -> Change {
+        self.end_group();
+        let mut old = Rope::from_str(text);
+        let change = self.swap_text(&mut old);
+        if old == self.text {
+            return change;
+        }
+        let before = (old, self.selection);
+        let moved = |at: usize| {
+            if at >= change.old_end {
+                at - change.old_end + change.new_end
+            } else {
+                at.min(change.new_end)
+            }
+        };
+        self.selection = Selection {
+            anchor: moved(self.selection.anchor),
+            head: moved(self.selection.head),
+        };
+        self.push_step(before);
+        change
+    }
+
     pub fn prev_grapheme(&self, at: usize) -> usize {
         let (start, line) = self.line_around(at);
         if at == start {
@@ -416,6 +441,33 @@ mod tests {
     }
     fn undone(document: &mut Document) -> Vec<String> {
         std::iter::from_fn(|| document.undo().map(|_| document.text().to_string())).collect()
+    }
+
+    #[test]
+    fn a_reload_keeps_the_caret_in_its_place_and_undoes_as_one_step() {
+        let mut document = Document::new("one two three");
+        caret_at(&mut document, 8);
+        document.reload("zero one two three");
+        assert_eq!(document.selection(), Selection::caret(13));
+        document.reload("zero one two three four");
+        assert_eq!(document.selection(), Selection::caret(13));
+        document.reload("zero one two three four");
+        let steps = ["zero one two three", "one two three"];
+        assert_eq!(undone(&mut document), steps);
+        assert_eq!(document.selection(), Selection::caret(8));
+    }
+
+    #[test]
+    fn a_reload_that_removes_the_text_around_the_caret_leaves_it_in_the_note() {
+        let mut document = Document::new("one two three");
+        document.set_selection(Selection {
+            anchor: 5,
+            head: 13,
+        });
+        document.reload("one");
+        assert_eq!(document.selection(), Selection::caret(3));
+        document.reload("");
+        assert_eq!(document.selection(), Selection::caret(0));
     }
 
     #[test]
