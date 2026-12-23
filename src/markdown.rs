@@ -1,6 +1,8 @@
-//! What each line of a note looks like, and a note's title and links. Every range is in bytes.
+//! What each line of a note looks like, and a note's title, hashtags and links. Every range is in
+//! bytes.
 //!
-//! The look of a line depends on that line alone, so an edit never changes another line.
+//! The look of a line depends on that line alone, except that nothing in a code block is Markdown.
+//! [`code_blocks`] finds those.
 
 use std::ops::Range;
 
@@ -37,6 +39,8 @@ pub struct Line {
     pub body: usize,
     /// In order and apart from each other, all of them in the body.
     pub spans: Vec<(Range<usize>, Style)>,
+    /// The hashtags with their `#`, which can lie in bold text.
+    pub tags: Vec<Range<usize>>,
 }
 
 impl Line {
@@ -46,6 +50,7 @@ impl Line {
             block,
             body,
             spans: bold(line, body),
+            tags: tags_in_line(line, body).collect(),
         }
     }
 }
@@ -74,6 +79,109 @@ pub fn title<L: AsRef<str>>(lines: impl IntoIterator<Item = L>) -> Option<String
         let title = title.trim();
         (!title.is_empty()).then(|| title.to_owned())
     })
+}
+
+/// The hashtags with their `#`, outside of code and links.
+pub fn tags(text: &str) -> Vec<Range<usize>> {
+    let mut code = CodeBlocks::default();
+    let mut tags = Vec::new();
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        if !code.contain(line) {
+            let in_line = tags_in_line(line, Line::parse(line).body);
+            tags.extend(in_line.map(|range| start + range.start..start + range.end));
+        }
+        start += line.len();
+    }
+    tags
+}
+
+/// Hashtags match as a whole, ignoring capitals. This is the form that they are compared in.
+pub fn tag_id(name: &str) -> String {
+    name.to_lowercase()
+}
+
+/// Whether `name` can follow a `#`.
+pub fn is_tag_name(name: &str) -> bool {
+    !name.is_empty() && tag_length(name) == name.len()
+}
+
+fn tags_in_line(line: &str, body: usize) -> impl Iterator<Item = Range<usize>> {
+    let mut at = body;
+    std::iter::from_fn(move || {
+        while let Some(char) = line[at..].chars().next() {
+            let start = at;
+            at = match char {
+                '\\' => after_escape(line, at),
+                '`' => after_code(line, at),
+                '[' => after_link(line, at),
+                _ => at + char.len_utf8(),
+            };
+            if char != '#' || !can_precede_tag(line[..start].chars().next_back()) {
+                continue;
+            }
+            let length = tag_length(&line[at..]);
+            if length > 0 {
+                at += length;
+                return Some(start..at);
+            }
+        }
+        None
+    })
+}
+
+/// In a word or an address such as example.com/#top, a `#` starts no hashtag.
+fn can_precede_tag(char: Option<char>) -> bool {
+    char.is_none_or(|char| char.is_whitespace() || "(*_\"'\u{201c}\u{201e}\u{2018}".contains(char))
+}
+
+/// The length of the hashtag at the start of `text`, or 0. The first character is a letter.
+fn tag_length(text: &str) -> usize {
+    if !text.starts_with(char::is_alphabetic) {
+        return 0;
+    }
+    let belongs = |char: char| {
+        // Some programs write ü as u and a combining mark.
+        let combines = ('\u{300}'..='\u{36f}').contains(&char);
+        char.is_alphanumeric() || combines || char == '-' || char == '_'
+    };
+    let end = text.find(|char| !belongs(char)).unwrap_or(text.len());
+    text[..end].trim_end_matches(['-', '_']).len()
+}
+
+/// Skips `[[a link]]` and `[a link](address)`, or only the bracket if it is neither.
+fn after_link(line: &str, open: usize) -> usize {
+    let rest = &line[open..];
+    if rest.starts_with("[[") {
+        return rest.find("]]").map_or(open + 2, |close| open + close + 2);
+    }
+    let address = rest.find("](").and_then(|middle| {
+        let close = rest[middle..].find(')')?;
+        Some(open + middle + close + 1)
+    });
+    address.unwrap_or(open + 1)
+}
+
+/// The code blocks between ``` or ~~~, as ranges of lines that include those two.
+pub fn code_blocks<L: AsRef<str>>(lines: impl IntoIterator<Item = L>) -> Vec<Range<usize>> {
+    let mut code = CodeBlocks::default();
+    let mut blocks: Vec<Range<usize>> = Vec::new();
+    for (number, line) in lines.into_iter().enumerate() {
+        let was_open = code.open.is_some();
+        if code.contain(line.as_ref()) {
+            match blocks.last_mut() {
+                Some(block) if was_open => block.end = number + 1,
+                _ => blocks.push(number..number + 1),
+            }
+        }
+    }
+    blocks
+}
+
+/// Whether the line can start or end a code block.
+pub fn is_fence(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("```") || line.starts_with("~~~")
 }
 
 /// Titles match as a whole, ignoring capitals.
@@ -382,6 +490,44 @@ mod tests {
             ["c", "e"]
         );
         assert!(same_title(" Küche", "KÜCHE "));
+    }
+
+    #[test]
+    fn a_hashtag_is_a_hash_and_a_word() {
+        let found = |text: &str| -> Vec<String> {
+            let ranges = tags(text).into_iter();
+            ranges.map(|range| text[range].to_owned()).collect()
+        };
+        assert_eq!(
+            found("#küche and (#a-b_2). #Ärger!"),
+            ["#küche", "#a-b_2", "#Ärger"]
+        );
+        assert_eq!(
+            found("# Title #one\n- [ ] **#two**\n__#three__"),
+            ["#one", "#two", "#three"]
+        );
+        assert_eq!(found("#ku\u{308}che"), ["#ku\u{308}che"]);
+        for text in ["# word", "#1", "a#b", "##two", "\\#no", "#", "#-a", "C# is"] {
+            assert!(found(text).is_empty(), "{text:?}");
+        }
+        assert!(is_tag_name("küche") && !is_tag_name("two words") && !is_tag_name(""));
+    }
+
+    #[test]
+    fn code_and_links_have_no_hashtags() {
+        let text = "`#no` [[a #no]] [a #no](b #no) https://example.com/#no\n```\n#no\n```\n\
+            [ #yes ] [[ #too";
+        let found: Vec<_> = tags(text).into_iter().map(|range| &text[range]).collect();
+        assert_eq!(found, ["#yes", "#too"]);
+    }
+
+    #[test]
+    fn code_blocks_are_found_by_their_lines() {
+        let blocks = |text: &str| code_blocks(text.lines());
+        assert_eq!(blocks("a\n```sh\n# b\n```\nc\n~~~\n~~~"), [1..4, 5..7]);
+        assert_eq!(blocks("```\na\n```\n```\nb"), [0..3, 3..5]);
+        assert!(blocks("a\n`b`\n").is_empty());
+        assert!(is_fence("  ```sh") && is_fence("~~~~") && !is_fence("``a``"));
     }
 
     #[test]

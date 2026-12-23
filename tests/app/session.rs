@@ -300,6 +300,12 @@ impl Session {
         self.clicks(x, y, 1);
     }
 
+    pub fn control_click(&self, x: f32, y: f32) {
+        self.send(&[key(VK_CONTROL, 0, KEYBD_EVENT_FLAGS(0))]);
+        self.clicks(x, y, 1);
+        self.send(&[key(VK_CONTROL, 0, KEYEVENTF_KEYUP)]);
+    }
+
     fn clicks(&self, x: f32, y: f32, count: usize) {
         self.move_mouse(x, y);
         let button = |flags| INPUT {

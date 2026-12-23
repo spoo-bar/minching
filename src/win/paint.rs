@@ -75,6 +75,13 @@ fn color(Rgb(r, g, b): Rgb, opacity: f32) -> ColorF {
     }
 }
 
+fn notes(count: usize) -> String {
+    match count {
+        1 => "1 note".into(),
+        count => format!("{count} notes"),
+    }
+}
+
 fn set_brush(
     layout: &TextLayout,
     range: &Range<usize>,
@@ -180,6 +187,11 @@ impl Canvas<'_> {
         let ink = self.paint(palette.text, 1.0);
         let body = at(paragraph.body_x);
         self.session.draw_text_layout(body, &paragraph.body, ink);
+        for line in paragraph.underlines() {
+            let ink = self.paint(palette.hint, 1.0);
+            self.session
+                .fill_rect(&line.offset(origin.x, origin.y), ink);
+        }
         Ok(())
     }
 
@@ -223,6 +235,8 @@ impl Canvas<'_> {
                     let date = system::local_date(found.note.modified);
                     (found.note.title.clone(), date.label(today))
                 }
+                Row::Tag(tag, count) => (format!("#{tag}"), notes(*count)),
+                Row::CreateTagged(tag) => (format!("New note with #{tag}"), "Ctrl Enter".into()),
                 Row::Delete(title) => {
                     let label = format!("Delete \u{201c}{title}\u{201d}");
                     (label, "To the Recycle Bin".into())
@@ -325,6 +339,7 @@ impl Canvas<'_> {
     }
 
     /// Shows what keys do, on one line that starts where `place` puts a line of that width.
+    /// Returns where it ends.
     fn keys(
         &self,
         keys: &[(&str, &str)],
@@ -332,7 +347,7 @@ impl Canvas<'_> {
         palette: Palette,
         opacity: f32,
         place: impl FnOnce(f32) -> Vector2,
-    ) {
+    ) -> f32 {
         const AFTER_KEY: f32 = 7.0;
         const BETWEEN: f32 = 14.0;
         let parts = keys.iter().flat_map(|&(key, action)| {
@@ -359,6 +374,7 @@ impl Canvas<'_> {
             self.session.draw_text_layout(at, layout, ink);
             at.x += width + gap;
         }
+        at.x - BETWEEN
     }
 
     fn footer(&self, app: &mut App, opacity: f32) {
@@ -369,7 +385,26 @@ impl Canvas<'_> {
         let y = size.y - 40.0;
         if app.searching() && app.notice().is_none() {
             let keys = [("Enter", "Open"), ("Esc", "Back to your note")];
-            self.keys(&keys, &format, palette, 1.0, |_| Vector2 { x: 28.0, y });
+            let end = self.keys(&keys, &format, palette, 1.0, |_| Vector2 { x: 28.0, y });
+            let keys = [("#", "Browse hashtags")];
+            self.keys(&keys, &format, palette, 1.0, |width| Vector2 {
+                x: (size.x - 28.0 - width).max(end + 24.0),
+                y,
+            });
+            return;
+        }
+        if opacity > 0.0
+            && app.notice().is_none()
+            && let Some((tag, count)) = app.tag_at_caret()
+        {
+            let action = format!("{} with #{tag}", notes(count));
+            let keys = [("Ctrl Enter", action.as_str())];
+            let end = self.keys(&keys, &format, palette, opacity, |_| Vector2 { x: 28.0, y });
+            let keys = [("Ctrl K", "Find or create")];
+            self.keys(&keys, &format, palette, opacity, |width| Vector2 {
+                x: (size.x - 28.0 - width).max(end + 24.0),
+                y,
+            });
             return;
         }
         let (label, ink, opacity) = if let Some(notice) = app.notice() {

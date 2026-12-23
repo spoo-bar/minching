@@ -2,7 +2,7 @@
 //! frame, and later only those that changed.
 
 use crate::{markdown, store};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,6 +19,8 @@ pub struct Entry {
     size: u64,
     folded_title: String,
     folded_text: String,
+    /// The hashtags, each with its place in the text.
+    tags: Vec<(String, Range<usize>)>,
 }
 
 impl Entry {
@@ -27,6 +29,10 @@ impl Entry {
         Self {
             folded_title: fold(&title),
             folded_text: fold(&text),
+            tags: markdown::tags(&text)
+                .into_iter()
+                .map(|range| (markdown::tag_id(&text[range.start + 1..range.end]), range))
+                .collect(),
             path,
             title,
             text,
@@ -108,6 +114,34 @@ impl Library {
         let mut notes = self.notes.clone();
         notes.retain(|note| note.path != path);
         Self { notes }
+    }
+
+    /// The hashtags that start with `start`, in alphabetical order, each with the number of notes
+    /// that have it.
+    pub fn tags(&self, start: &str) -> Vec<(String, usize)> {
+        let start = markdown::tag_id(start);
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for note in &self.notes {
+            let tags: BTreeSet<&str> = note.tags.iter().map(|(tag, _)| tag.as_str()).collect();
+            for tag in tags.into_iter().filter(|tag| tag.starts_with(&start)) {
+                *counts.entry(tag).or_default() += 1;
+            }
+        }
+        let owned = counts.into_iter();
+        owned.map(|(tag, count)| (tag.to_owned(), count)).collect()
+    }
+
+    /// The notes with exactly this hashtag, the one that changed last first.
+    pub fn tagged(&self, tag: &str) -> Vec<Found> {
+        let tag = markdown::tag_id(tag);
+        let found = self.notes.iter().filter_map(|note| {
+            let (_, at) = note.tags.iter().find(|(name, _)| *name == tag)?;
+            Some(Found {
+                note: Arc::clone(note),
+                at: Some(at.clone()),
+            })
+        });
+        found.collect()
     }
 
     pub fn len(&self) -> usize {
@@ -307,6 +341,29 @@ mod tests {
         assert!(library.find("cocoa").is_empty());
         assert_eq!(library.titled("TEA ").unwrap().title, "tea");
         assert!(library.titled("te").is_none());
+    }
+
+    #[test]
+    fn hashtags_are_counted_by_note_and_match_as_a_whole() {
+        let dir = folder(&[
+            ("a.md", "# A\n#Küche #baking #küche"),
+            ("b.md", "# B\nsome #KÜCHE\n```\n#code\n```"),
+            ("c.md", "# C\n#bakingtray küche"),
+        ]);
+        let library = read(&dir);
+        let count = |tag: &str, count| (tag.to_owned(), count);
+        let all = [
+            count("baking", 1),
+            count("bakingtray", 1),
+            count("küche", 2),
+        ];
+        assert_eq!(library.tags(""), all);
+        assert_eq!(library.tags("Baking"), all[..2]);
+        assert_eq!(titles(&library.tagged("Küche")), ["A", "B"]);
+        assert_eq!(titles(&library.tagged("baking")), ["A"]);
+        let excerpt = library.tagged("küche")[1].excerpt().unwrap();
+        assert_eq!(&excerpt.text[excerpt.found], "#KÜCHE");
+        assert!(library.tagged("code").is_empty());
     }
 
     #[test]

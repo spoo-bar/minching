@@ -94,8 +94,16 @@ pub fn open_path(path: &Path) -> io::Result<OpenNote> {
 
 /// Makes a file for a new note with this title, and opens it.
 pub fn create(dir: &Path, title: &str) -> io::Result<OpenNote> {
-    let text = format!("# {title}\n");
-    let stem = stem_for(title).unwrap_or_else(|| "Note".into());
+    create_file(dir, title, &format!("# {title}\n"))
+}
+
+/// Makes a file for a new note that starts with a hashtag, and opens it.
+pub fn create_tagged(dir: &Path, tag: &str) -> io::Result<OpenNote> {
+    create_file(dir, "New note", &format!("#{tag} "))
+}
+
+fn create_file(dir: &Path, name: &str, text: &str) -> io::Result<OpenNote> {
+    let stem = stem_for(name).unwrap_or_else(|| "Note".into());
     for path in numbered(dir, &stem) {
         if Draft::write(&path, |file| file.write_all(text.as_bytes()))?.keep_existing()? {
             return open_path(&path);
