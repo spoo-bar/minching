@@ -102,6 +102,14 @@ impl Library {
         Self { notes }
     }
 
+    /// Without the note at `path`, which was deleted.
+    #[must_use]
+    pub fn without(&self, path: &Path) -> Self {
+        let mut notes = self.notes.clone();
+        notes.retain(|note| note.path != path);
+        Self { notes }
+    }
+
     pub fn len(&self) -> usize {
         self.notes.len()
     }
@@ -354,6 +362,8 @@ mod tests {
         assert_eq!(titles(&library.find("new")), ["A"]);
         let library = library.with_note(&dir.path().join("c.md"), "# Unsaved".into());
         assert_eq!(titles(&library.find("")), ["Unsaved", "A", "B"]);
+        let library = library.without(&dir.path().join("a.md"));
+        assert_eq!(titles(&library.find("")), ["Unsaved", "B"]);
     }
 
     #[test]

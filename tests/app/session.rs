@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
@@ -66,6 +66,20 @@ impl Folders {
             }
             thread::sleep(Duration::from_millis(10));
         }
+    }
+}
+
+/// Waits until the file is gone.
+pub fn expect_gone(path: &Path) {
+    let deadline = Instant::now() + PATIENCE;
+    while path.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "{} is still there. In front is {}",
+            path.display(),
+            front_window()
+        );
+        thread::sleep(Duration::from_millis(10));
     }
 }
 

@@ -278,7 +278,21 @@ impl Shell {
         if saved != Some(true) {
             return;
         }
+        let mut deleted = None;
         let (opened, is_new) = match choice {
+            Choice::Delete => {
+                // After the save above, so that the Recycle Bin gets the latest text.
+                let Some(Some(path)) = self.with(|app| app.note_path()) else {
+                    return;
+                };
+                if let Err(error) = system::recycle(self.hwnd, &path) {
+                    self.with(|app| app.set_notice(format!("Not deleted: {}", error.message())));
+                    return;
+                }
+                let dir = self.places.borrow().notes_dir();
+                deleted = Some(path);
+                (store::open_last_note(&dir, None), false)
+            }
             Choice::Create(title) => {
                 let dir = self.places.borrow().notes_dir();
                 (store::create(&dir, &title), true)
@@ -292,6 +306,9 @@ impl Shell {
                 app.open_note(&note, folder);
                 if !is_new {
                     app.go_to_start();
+                }
+                if let Some(path) = &deleted {
+                    app.forget(path);
                 }
             }
             Err(error) => app.set_notice(format!("Not opened: {error}")),

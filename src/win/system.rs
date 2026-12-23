@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::UI::ViewManagement::{UIColorType, UISettings};
 use windows::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, FILETIME, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM,
-    SYSTEMTIME, WPARAM,
+    E_ABORT, ERROR_ALREADY_EXISTS, FILETIME, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND,
+    LPARAM, SYSTEMTIME, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
@@ -25,7 +25,9 @@ use windows::Win32::System::Performance::QueryPerformanceCounter;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::UI::Shell::{
-    FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, KF_FLAG_DONT_VERIFY,
+    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_WANTNUKEWARNING, FOFX_RECYCLEONDELETE,
+    FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, FileOperation, IFileOpenDialog,
+    IFileOperation, IShellItem, KF_FLAG_DONT_VERIFY, SHCreateItemFromParsingName,
     SHGetKnownFolderPath, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -105,6 +107,26 @@ pub fn pick_folder(owner: HWND) -> Option<PathBuf> {
         let folder = dialog.GetResult().ok()?;
         folder.GetDisplayName(SIGDN_FILESYSPATH).ok().map(take_path)
     }
+}
+
+/// Moves a file to the Recycle Bin. Where there is none, for example on a network drive, Windows
+/// asks before it deletes the file for good.
+pub fn recycle(owner: HWND, path: &Path) -> Result<()> {
+    unsafe {
+        let operation: IFileOperation =
+            CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
+        operation.SetOwnerWindow(owner)?;
+        operation.SetOperationFlags(
+            FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING,
+        )?;
+        let file: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
+        operation.DeleteItem(&file, None)?;
+        operation.PerformOperations()?;
+        if operation.GetAnyOperationsAborted()?.as_bool() {
+            return Err(Error::new(E_ABORT, "it was cancelled"));
+        }
+    }
+    Ok(())
 }
 
 pub fn confirm_close(owner: HWND, reason: &str) -> bool {

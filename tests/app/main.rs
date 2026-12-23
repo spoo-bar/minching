@@ -11,6 +11,7 @@ use session::{Folders, PATIENCE, Session};
 use std::fs;
 use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 use theme::UserTheme;
@@ -123,10 +124,10 @@ fn the_keys_move_through_styled_lines() {
 
 #[test]
 fn the_title_names_the_file_and_its_links_follow() {
-    let folders = Folders::new();
-    fs::create_dir(folders.notes()).unwrap();
-    fs::write(folders.notes().join("Plan.md"), "Buy [[shopping]]").unwrap();
-    fs::write(folders.note(), "# Shopping\nmilk").unwrap();
+    let folders = folder_with(&[
+        ("Plan.md", "Buy [[shopping]]"),
+        ("Note.md", "# Shopping\nmilk"),
+    ]);
     let session = Session::launch(&folders);
     session.press(&[VK_CONTROL, VK_HOME]);
     session.press(&[VK_END]);
@@ -225,6 +226,81 @@ fn search_creates_a_note() {
     folders.expect_file("Ideas new.md", "# Ideas: new\nfirst!", PATIENCE);
     let files = fs::read_dir(folders.notes()).unwrap().count();
     assert_eq!(files, 2);
+}
+
+#[test]
+fn undo_works_after_another_note_was_open() {
+    let folders = folder_with(&[("B.md", "b"), ("A.md", "a")]);
+    let session = Session::launch(&folders);
+    session.expect_line("library 2");
+    session.type_text("1");
+    open_search(&session, "B");
+    session.press(&[VK_RETURN]);
+    session.type_text("2");
+    folders.expect_file("B.md", "2b", PATIENCE);
+    // Another program changes the first note while it is not open.
+    fs::write(folders.notes().join("A.md"), "a1!").unwrap();
+    open_search(&session, "A");
+    session.press(&[VK_RETURN]);
+    session.press(&[VK_CONTROL, VK_Z]);
+    folders.expect_file("A.md", "a1", PATIENCE);
+    session.press(&[VK_CONTROL, VK_Z]);
+    folders.expect_file("A.md", "a", PATIENCE);
+}
+
+#[test]
+fn a_deleted_note_is_in_the_recycle_bin() {
+    let folders = folder_with(&[("B.md", "b"), ("A.md", "a")]);
+    let session = Session::launch(&folders);
+    session.expect_line("library 2");
+    session.type_text(" new");
+    open_search(&session, "delete");
+    Shot::take(&session, "delete");
+    session.press(&[VK_RETURN]);
+    session::expect_gone(&folders.notes().join("A.md"));
+    // Windows may drop keys that are pressed while it moves the file.
+    session.wait_until_idle();
+    session.type_text("next ");
+    folders.expect_file("B.md", "next b", PATIENCE);
+    let recycled = recycled(&folders.notes().join("A.md"));
+    assert_eq!(recycled.as_deref(), Some("a new"));
+
+    open_search(&session, "a new");
+    session.press(&[VK_CONTROL, VK_RETURN]);
+    folders.expect_file("a new.md", "# a new\n", PATIENCE);
+}
+
+/// Finds what was deleted from `path`, and removes it from the Recycle Bin.
+fn recycled(path: &Path) -> Option<String> {
+    // The folder of a test has a name of its own, but Windows may spell those above it
+    // differently.
+    let mut parts: Vec<_> = path.iter().rev().take(3).collect();
+    parts.reverse();
+    let ending = PathBuf::from_iter(parts);
+    let ending: Vec<u8> = ending
+        .to_str()?
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    // Each user has a folder there. $I files say where a file was, and $R files are the files.
+    let drive = path.ancestors().last()?;
+    for user in fs::read_dir(drive.join("$Recycle.Bin")).ok()?.flatten() {
+        for file in fs::read_dir(user.path()).into_iter().flatten().flatten() {
+            let name = file.file_name().into_string().unwrap_or_default();
+            let Some(rest) = name.strip_prefix("$I") else {
+                continue;
+            };
+            let origin = fs::read(file.path()).unwrap_or_default();
+            if origin.windows(ending.len()).any(|part| part == ending) {
+                let deleted = file.path().with_file_name(format!("$R{rest}"));
+                let text = fs::read_to_string(&deleted).ok();
+                let _ = fs::remove_file(deleted);
+                let _ = fs::remove_file(file.path());
+                return text;
+            }
+        }
+    }
+    None
 }
 
 #[test]
