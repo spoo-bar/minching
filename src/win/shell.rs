@@ -57,6 +57,8 @@ pub enum Command {
     CtrlEnter,
     /// Follows the hashtag at a point of the note, if there is one.
     FollowAt(Vector2),
+    /// Goes back to the note that was open before.
+    Previous,
     FinishStart,
     Close,
 }
@@ -260,18 +262,18 @@ impl Shell {
                     if app.searching() {
                         app.choose_new()
                     } else {
-                        app.tag_at(app.selection().head).map(Choice::Tag)
+                        app.choose_at(app.selection().head)
                     }
                 });
                 self.follow(choice.flatten());
             }
             Command::FollowAt(point) => {
-                let tag = self.with(|app| {
+                let choice = self.with(|app| {
                     let hit = app.hit(point);
-                    hit.inside.then(|| app.tag_at(hit.chars.start)).flatten()
+                    hit.inside.then(|| app.choose_at(hit.chars.start)).flatten()
                 });
-                match tag.flatten() {
-                    Some(tag) => self.follow(Some(Choice::Tag(tag))),
+                match choice.flatten() {
+                    Some(choice) => self.follow(Some(choice)),
                     None => self.act(Action::Press {
                         at: point,
                         clicks: 1,
@@ -279,6 +281,7 @@ impl Shell {
                     }),
                 }
             }
+            Command::Previous => self.follow(Some(Choice::Previous)),
             Command::FinishStart => self.finish_start(),
             Command::Close => self.close(),
         }
@@ -311,6 +314,8 @@ impl Shell {
             return;
         }
         let mut deleted = None;
+        let is_back = matches!(choice, Choice::Previous);
+        let left = self.with(|app| app.note_path()).flatten();
         let (opened, is_new) = match choice {
             Choice::Delete => {
                 // After the save above, so that the Recycle Bin gets the latest text.
@@ -330,6 +335,14 @@ impl Shell {
                 (store::create(&dir, &title), true)
             }
             Choice::Open(path) => (store::open_path(&path), false),
+            Choice::Previous => {
+                // Another program may have moved or deleted some of them.
+                let mut previous = std::iter::from_fn(|| self.with(App::take_previous).flatten());
+                let Some(note) = previous.find_map(|path| store::open_path(&path).ok()) else {
+                    return;
+                };
+                (Ok(note), false)
+            }
             Choice::CreateTagged(tag) => {
                 let dir = self.places.borrow().notes_dir();
                 (store::create_tagged(&dir, &tag), true)
@@ -339,12 +352,16 @@ impl Shell {
         self.with(|app| match opened {
             Ok(note) => {
                 let folder = app.folder().to_owned();
-                app.open_note(&note, folder);
-                if !is_new {
+                let selection = app.open_note(&note, folder);
+                if is_back {
+                    app.go_back_to(selection.unwrap_or_default());
+                } else if !is_new {
                     app.go_to_start();
                 }
-                if let Some(path) = &deleted {
-                    app.forget(path);
+                match (&deleted, left) {
+                    (Some(path), _) => app.forget(path),
+                    (None, Some(left)) if !is_back => app.add_previous(left),
+                    _ => {}
                 }
             }
             Err(error) => app.set_notice(format!("Not opened: {error}")),
@@ -639,6 +656,14 @@ impl Shell {
                 self.queue(key_command(wparam)?);
             }
             WM_CHAR => self.on_char(wparam.0 as u16),
+            // Alt with another key. Ctrl with Alt is AltGr, which types characters.
+            WM_SYSKEYDOWN if !is_down(VK_CONTROL) => match VIRTUAL_KEY(wparam.0 as u16) {
+                VK_LEFT => self.queue(Command::Previous),
+                _ => return None,
+            },
+            // Alt on its own opens a menu, which this window does not have. Windows would still
+            // wait for a menu key and swallow the next one.
+            WM_SYSCOMMAND if wparam.0 as u32 & 0xFFF0 == SC_KEYMENU && lparam.0 == 0 => {}
 
             WM_SETCURSOR if lparam.0 as u16 == HTCLIENT as u16 => {
                 self.with(|app| app.set_pointer());
@@ -676,7 +701,7 @@ impl Shell {
             WM_TIMER => self.on_timer(wparam.0),
             WM_FILE_EVENT => self.queue(Command::TakeFileEvents),
             WM_FOLDER_CHANGED => {
-                self.with(|app| app.look());
+                self.with(|app| app.folder_changed());
             }
             WM_LIBRARY => {
                 let count = self.with(App::take_library).flatten();

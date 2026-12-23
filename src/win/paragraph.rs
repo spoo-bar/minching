@@ -31,8 +31,8 @@ pub struct Paragraph {
     pub body_x: f32,
     /// Parts of the body, in its own offsets.
     pub dimmed: Vec<Range<usize>>,
-    /// The words of hashtags, in the body's offsets.
-    underlined: Vec<Range<usize>>,
+    /// The words of hashtags and the titles of links, in the body's offsets.
+    underlined: Vec<(Range<usize>, bool)>,
     baseline: f32,
     pub line_height: f32,
     pub caret_height: f32,
@@ -100,7 +100,13 @@ impl Paragraph {
         for tag in line.tags {
             let tag = tag.start - body_start..tag.end - body_start;
             dimmed.push(tag.start..tag.start + 1);
-            underlined.push(tag.start + 1..tag.end);
+            underlined.push((tag.start + 1..tag.end, false));
+        }
+        for link in line.links {
+            let link = link.start - body_start..link.end - body_start;
+            dimmed.push(link.start - 2..link.start);
+            dimmed.push(link.end..link.end + 2);
+            underlined.push((link, true));
         }
         let done = matches!(line.block, Block::Task(task) if task.done);
         if done && !body.text().is_empty() {
@@ -153,16 +159,17 @@ impl Paragraph {
         paragraph
     }
 
-    /// Where to draw thin lines, each 1 DIP high.
-    pub fn underlines(&self) -> impl Iterator<Item = Rect> {
+    /// Where to draw thin lines, each 1 DIP high, and for a link the title that it leads to.
+    pub fn underlines(&self) -> impl Iterator<Item = (Rect, Option<&str>)> {
         const BELOW_BASELINE: f32 = 5.0;
-        let rects = self
-            .underlined
-            .iter()
-            .flat_map(|range| self.body.range_bounds(range.clone()));
-        rects.map(|rect| {
-            let y = rect.top + self.baseline + BELOW_BASELINE;
-            Rect::from_xywh(self.body_x + rect.left, y, rect.width(), 1.0)
+        self.underlined.iter().flat_map(move |(range, is_link)| {
+            let title = is_link.then(|| &self.body.text()[range.clone()]);
+            let rects = self.body.range_bounds(range.clone()).into_iter();
+            rects.map(move |rect| {
+                let y = rect.top + self.baseline + BELOW_BASELINE;
+                let line = Rect::from_xywh(self.body_x + rect.left, y, rect.width(), 1.0);
+                (line, title)
+            })
         })
     }
 

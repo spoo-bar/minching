@@ -41,6 +41,8 @@ pub struct Line {
     pub spans: Vec<(Range<usize>, Style)>,
     /// The hashtags with their `#`, which can lie in bold text.
     pub tags: Vec<Range<usize>>,
+    /// The titles between `[[` and `]]`.
+    pub links: Vec<Range<usize>>,
 }
 
 impl Line {
@@ -51,6 +53,7 @@ impl Line {
             body,
             spans: bold(line, body),
             tags: tags_in_line(line, body).collect(),
+            links: links_in_line(line).collect(),
         }
     }
 }
@@ -186,7 +189,12 @@ pub fn is_fence(line: &str) -> bool {
 
 /// Titles match as a whole, ignoring capitals.
 pub fn same_title(a: &str, b: &str) -> bool {
-    a.trim().to_lowercase() == b.trim().to_lowercase()
+    title_id(a) == title_id(b)
+}
+
+/// The form in which titles are compared.
+pub fn title_id(title: &str) -> String {
+    title.trim().to_lowercase()
 }
 
 /// The titles between `[[` and `]]`, outside of code.
