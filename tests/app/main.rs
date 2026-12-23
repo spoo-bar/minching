@@ -229,6 +229,89 @@ fn search_creates_a_note() {
 }
 
 #[test]
+fn a_hashtag_leads_to_the_other_notes_that_have_it() {
+    let folders = folder_with(&[
+        ("Bread.md", "# Bread\nfrom the #Küche"),
+        ("Bike.md", "# Bike\nküche"),
+        ("Tea.md", "#küche"),
+    ]);
+    let session = Session::launch(&folders);
+    session.expect_line("library 3");
+    // The caret is at the end of the hashtag. The first row is this note and the next one Bread.
+    session.press(&[VK_CONTROL, VK_RETURN]);
+    session.press(&[VK_DOWN]);
+    session.press(&[VK_RETURN]);
+    session.type_text(">");
+    folders.expect_file("Bread.md", "># Bread\nfrom the #Küche", PATIENCE);
+
+    open_search(&session, "tea");
+    session.press(&[VK_RETURN]);
+    session.wait_until_idle();
+    let (left, top) = column(session.client_width());
+    session.control_click(left + 30.0, top + 15.0);
+    session.press(&[VK_CONTROL, VK_RETURN]);
+    session.type_text("soup");
+    folders.expect_file("New note.md", "#küche soup", PATIENCE);
+}
+
+#[test]
+fn hashtags_can_be_browsed() {
+    let folders = folder_with(&[("A.md", "#one #two"), ("B.md", "#two\n```\n#code\n```")]);
+    let session = Session::launch(&folders);
+    session.expect_line("library 2");
+    open_search(&session, "#");
+    session.expect_line("library 2");
+    Shot::take(&session, "hashtags");
+    session.press(&[VK_RETURN]);
+    // Now the query is #one, which only A has.
+    session.press(&[VK_RETURN]);
+    session.type_text(">");
+    folders.expect_file("A.md", ">#one #two", PATIENCE);
+}
+
+#[test]
+fn hashtags_are_underlined_and_code_is_plain() {
+    let folders = Folders::with_note("mm #mmmm\n```\n# mmmm\n#mmmm **mm**\n```\n");
+    let session = Session::launch(&folders);
+    let shot = Shot::take(&session, "hashtag");
+    let (left, top) = column(shot.size().0);
+    let hint = match session.latest("mode ").as_str() {
+        "dark" => [0x8B, 0x98, 0x96],
+        _ => [0x5C, 0x67, 0x65],
+    };
+    let line = |number: f32| Area {
+        left: left - 40.0,
+        top: top + number * 30.0,
+        right: left + 620.0,
+        bottom: top + (number + 1.0) * 30.0,
+    };
+    // Below the letters, where only the underline can be.
+    let under = Area {
+        top: top + 24.0,
+        bottom: top + 29.0,
+        ..line(0.0)
+    };
+    assert!(
+        shot.count(&under, hint) > 30,
+        "the hashtag is not underlined"
+    );
+    for number in 1..5 {
+        let dimmed = shot.count(&line(number as f32), hint);
+        assert_eq!(dimmed, 0, "line {number} is code and looks like Markdown");
+    }
+    // Without the end of the block, the line after it is code as well.
+    session.press(&[VK_BACK]);
+    session.press(&[VK_BACK]);
+    session.type_text("\n# mm");
+    let shot = Shot::take(&session, "open-code");
+    assert_eq!(
+        shot.count(&line(5.0), hint),
+        0,
+        "an open block does not go on"
+    );
+}
+
+#[test]
 fn undo_works_after_another_note_was_open() {
     let folders = folder_with(&[("B.md", "b"), ("A.md", "a")]);
     let session = Session::launch(&folders);

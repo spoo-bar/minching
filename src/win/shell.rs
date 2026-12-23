@@ -53,8 +53,10 @@ pub enum Command {
     Back,
     /// Follows a row of the search.
     Choose(usize),
-    /// Creates a note with the query as its title.
-    CreateNote,
+    /// In a search, creates a note from the query. In a note, follows the hashtag at the caret.
+    CtrlEnter,
+    /// Follows the hashtag at a point of the note, if there is one.
+    FollowAt(Vector2),
     FinishStart,
     Close,
 }
@@ -253,7 +255,30 @@ impl Shell {
                 self.with(App::close_search);
             }
             Command::Choose(row) => self.follow(self.with(|app| app.choose(Some(row))).flatten()),
-            Command::CreateNote => self.follow(self.with(|app| app.choose_new()).flatten()),
+            Command::CtrlEnter => {
+                let choice = self.with(|app| {
+                    if app.searching() {
+                        app.choose_new()
+                    } else {
+                        app.tag_at(app.selection().head).map(Choice::Tag)
+                    }
+                });
+                self.follow(choice.flatten());
+            }
+            Command::FollowAt(point) => {
+                let tag = self.with(|app| {
+                    let hit = app.hit(point);
+                    hit.inside.then(|| app.tag_at(hit.chars.start)).flatten()
+                });
+                match tag.flatten() {
+                    Some(tag) => self.follow(Some(Choice::Tag(tag))),
+                    None => self.act(Action::Press {
+                        at: point,
+                        clicks: 1,
+                        extend: false,
+                    }),
+                }
+            }
             Command::FinishStart => self.finish_start(),
             Command::Close => self.close(),
         }
@@ -268,9 +293,16 @@ impl Shell {
     fn follow(&self, choice: Option<Choice>) {
         let Some(choice) = choice else { return };
         self.end_composition();
-        if let Choice::Stay = choice {
-            self.with(App::close_search);
-            return;
+        match choice {
+            Choice::Stay => {
+                self.with(App::close_search);
+                return;
+            }
+            Choice::Tag(tag) => {
+                self.with(|app| app.search_tag(&tag));
+                return;
+            }
+            _ => {}
         }
         // The note stays open if it cannot be saved, and the footer then says why.
         let saved = self.with(|app| app.flush().is_ok());
@@ -298,7 +330,11 @@ impl Shell {
                 (store::create(&dir, &title), true)
             }
             Choice::Open(path) => (store::open_path(&path), false),
-            Choice::Stay => return,
+            Choice::CreateTagged(tag) => {
+                let dir = self.places.borrow().notes_dir();
+                (store::create_tagged(&dir, &tag), true)
+            }
+            Choice::Stay | Choice::Tag(_) => return,
         };
         self.with(|app| match opened {
             Ok(note) => {
@@ -748,6 +784,9 @@ impl Shell {
             self.pressed.set(Some(Control::Row(row)));
             return;
         }
+        if is_down(VK_CONTROL) && self.with(|app| app.searching()) == Some(false) {
+            return self.queue(Command::FollowAt(at));
+        }
         let clicks = self.count_click(screen);
         unsafe {
             SetCapture(self.hwnd);
@@ -884,7 +923,7 @@ fn key_command(key: WPARAM) -> Option<Command> {
         (VK_INSERT, false, true) | (VK_V, true, false) => Command::Paste,
         (VK_K, true, false) => Command::Search,
         (VK_ESCAPE, false, false) => Command::Back,
-        (VK_RETURN, true, false) => Command::CreateNote,
+        (VK_RETURN, true, false) => Command::CtrlEnter,
         (VK_A, true, false) => Command::Act(Action::SelectAll),
         (VK_Z, true, false) => Command::Act(Action::Undo),
         (VK_Z, true, true) | (VK_Y, true, false) => Command::Act(Action::Redo),

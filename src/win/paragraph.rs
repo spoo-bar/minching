@@ -1,6 +1,7 @@
 //! One line of the note, laid out: its marker, and beside that its body, which wraps on its own.
 //! Offsets are bytes in the line, lengths are DIPs from the left edge of the text column.
 
+use super::search::tag_query;
 use super::view::Fonts;
 use crate::markdown::{Block, Line, Style};
 use std::ops::Range;
@@ -19,6 +20,8 @@ pub struct Face {
     pub format: TextFormat,
     pub size: f32,
     pub line_height: f32,
+    /// How far below the top of a line its letters stand.
+    pub baseline: f32,
 }
 
 pub struct Paragraph {
@@ -28,6 +31,9 @@ pub struct Paragraph {
     pub body_x: f32,
     /// Parts of the body, in its own offsets.
     pub dimmed: Vec<Range<usize>>,
+    /// The words of hashtags, in the body's offsets.
+    underlined: Vec<Range<usize>>,
+    baseline: f32,
     pub line_height: f32,
     pub caret_height: f32,
     text_height: f32,
@@ -90,6 +96,12 @@ impl Paragraph {
                 }
             }
         }
+        let mut underlined = Vec::new();
+        for tag in line.tags {
+            let tag = tag.start - body_start..tag.end - body_start;
+            dimmed.push(tag.start..tag.start + 1);
+            underlined.push(tag.start + 1..tag.end);
+        }
         let done = matches!(line.block, Block::Task(task) if task.done);
         if done && !body.text().is_empty() {
             body.set_strikethrough(.., true);
@@ -103,6 +115,8 @@ impl Paragraph {
             body_start,
             body_x,
             dimmed,
+            underlined,
+            baseline: face.baseline,
             line_height: face.line_height,
             caret_height: (face.size * 4.0 / 3.0).round(),
             text_height,
@@ -120,11 +134,36 @@ impl Paragraph {
             body_start: 0,
             body_x: 0.0,
             dimmed: Vec::new(),
+            underlined: Vec::new(),
+            baseline: face.baseline,
             line_height: face.line_height,
             caret_height: (face.size * 4.0 / 3.0).round(),
             text_height: height,
             height,
         }
+    }
+
+    /// The query of a search. The `#` of a hashtag is dimmed, as in a note.
+    pub fn query(text: &str, face: &Face, column: f32) -> Self {
+        let mut paragraph = Self::plain(text, face, column);
+        if tag_query(text.trim()).is_some_and(|tag| !tag.is_empty()) {
+            let start = text.len() - text.trim_start().len();
+            paragraph.dimmed.push(start..start + 1);
+        }
+        paragraph
+    }
+
+    /// Where to draw thin lines, each 1 DIP high.
+    pub fn underlines(&self) -> impl Iterator<Item = Rect> {
+        const BELOW_BASELINE: f32 = 5.0;
+        let rects = self
+            .underlined
+            .iter()
+            .flat_map(|range| self.body.range_bounds(range.clone()));
+        rects.map(|rect| {
+            let y = rect.top + self.baseline + BELOW_BASELINE;
+            Rect::from_xywh(self.body_x + rect.left, y, rect.width(), 1.0)
+        })
     }
 
     pub fn checkbox(&self) -> Option<Checkbox> {

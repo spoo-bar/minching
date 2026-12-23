@@ -1,12 +1,13 @@
 use super::frame;
 use super::paragraph::Paragraph;
-use super::search::{Parked, Row, Search};
+use super::search::{Parked, Row, Search, tag_query};
 use super::view::{Caret, Fonts, Hit, View};
 use super::watch::FolderWatch;
 use crate::autosave::{Autosaver, FileEvent};
 use crate::chrome::Chrome;
 use crate::document::{Change, Document, EditKind, Selection};
 use crate::library::{Librarian, Library};
+use crate::markdown::{self, Line};
 use crate::store::{self, OpenNote};
 use crate::theme::Palette;
 use ropey::Rope;
@@ -45,6 +46,10 @@ pub enum Choice {
     Stay,
     Open(PathBuf),
     Create(String),
+    /// Searches for this hashtag.
+    Tag(String),
+    /// Creates a note with this hashtag in it.
+    CreateTagged(String),
     /// The open note goes to the Recycle Bin.
     Delete,
 }
@@ -189,6 +194,7 @@ impl App {
             librarian: None,
             events: Events::default(),
         };
+        app.view.note_opened(app.doc.text());
         app.update_pin();
         app
     }
@@ -458,7 +464,11 @@ impl App {
             Motion::PageDown => return self.vertical(self.view.page()),
         };
         Caret {
-            at: doc.outside_checkbox(at, at > caret.at),
+            at: if self.view.is_code(doc.text().char_to_line(at)) {
+                at
+            } else {
+                doc.outside_checkbox(at, at > caret.at)
+            },
             upstream: false,
         }
     }
@@ -938,6 +948,8 @@ impl App {
         match search.row(row.unwrap_or(search.selected()))? {
             Row::Note(found) => Some(self.choice(&found.note.path)),
             Row::Create(title) => Some(Choice::Create(title.clone())),
+            Row::Tag(tag, _) => Some(Choice::Tag(tag.clone())),
+            Row::CreateTagged(tag) => Some(Choice::CreateTagged(tag.clone())),
             Row::Delete(_) => Some(Choice::Delete),
         }
     }
@@ -947,6 +959,9 @@ impl App {
         let library = self.search.as_ref()?.library.as_ref()?;
         let query = String::from(self.doc.text());
         let title = query.trim();
+        if let Some(tag) = tag_query(title) {
+            return (!tag.is_empty()).then(|| Choice::CreateTagged(markdown::tag_id(tag)));
+        }
         match library.titled(title) {
             Some(note) => Some(self.choice(&note.path)),
             None if title.is_empty() => None,
@@ -960,6 +975,39 @@ impl App {
         } else {
             Choice::Open(path.to_owned())
         }
+    }
+
+    /// The hashtag at an offset of the note, without its `#`. Both of its ends count.
+    pub fn tag_at(&self, at: usize) -> Option<String> {
+        let line = self.text().char_to_line(at);
+        if self.search.is_some() || self.view.is_code(line) {
+            return None;
+        }
+        let chars = self.doc.line_range(line);
+        let text = Cow::<str>::from(self.text().slice(chars.clone()));
+        let at = self.text().char_to_byte(at) - self.text().char_to_byte(chars.start);
+        let mut tags = Line::parse(&text).tags.into_iter();
+        let tag = tags.find(|tag| (tag.start..=tag.end).contains(&at))?;
+        Some(markdown::tag_id(&text[tag.start + 1..tag.end]))
+    }
+
+    /// The hashtag at the caret, and how many notes have it, this one included.
+    pub fn tag_at_caret(&self) -> Option<(String, usize)> {
+        let tag = self.tag_at(self.caret().at)?;
+        let notes = self.library.as_ref()?.tagged(&tag);
+        let others = notes
+            .iter()
+            .filter(|found| found.note.path != self.note.path);
+        Some((tag, others.count() + 1))
+    }
+
+    /// Searches for a hashtag.
+    pub fn search_tag(&mut self, tag: &str) {
+        if self.search.is_none() {
+            self.open_search();
+        }
+        let all = 0..self.text().len_chars();
+        self.edit(|doc| Some(doc.replace(all, &format!("#{tag}"), EditKind::Discrete)));
     }
 
     /// The query is a single line.

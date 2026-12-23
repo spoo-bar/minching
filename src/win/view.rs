@@ -7,9 +7,11 @@
 use super::paragraph::{Face, Paragraph};
 use super::search::{ROW_LINE, ROW_PADDING};
 use crate::document::{Change, Document};
+use crate::markdown;
 use ropey::Rope;
+use std::borrow::Cow;
 use std::collections::HashMap;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use windows::core::{Error, Result};
 use windows_canvas::{Rect, Vector2};
 use windows_text::{
@@ -58,9 +60,11 @@ impl Fonts {
         let em = f32::from(metrics.design_units_per_em);
         let ascent = f32::from(metrics.ascent) / em;
         let descent = f32::from(metrics.descent) / em;
+        // CSS centres the text in the line height, DirectWrite wants the baseline.
+        let baseline =
+            |size: f32, height: f32| (height - (ascent + descent) * size) / 2.0 + ascent * size;
         let format = |size: f32, height: f32| {
-            // CSS centres the text in the line height, DirectWrite wants the baseline.
-            let baseline = (height - (ascent + descent) * size) / 2.0 + ascent * size;
+            let baseline = baseline(size, height);
             TextFormat::new(FAMILY, size)
                 .with_collection(&bundled)
                 .with_fallback(&fallback)
@@ -70,6 +74,7 @@ impl Fonts {
             format: format(size, line_height).with_weight(weight),
             size,
             line_height,
+            baseline: baseline(size, line_height),
         };
         let one_line = |size, height| {
             format(size, height)
@@ -115,6 +120,8 @@ pub struct View {
     fonts: Fonts,
     /// Shows a search instead of a note, so without Markdown.
     is_query: bool,
+    /// The lines in code blocks, which show no Markdown.
+    code: Vec<Range<usize>>,
     size: Vector2,
     scale: f32,
     paragraphs: HashMap<usize, Paragraph>,
@@ -128,6 +135,7 @@ impl View {
         Self {
             fonts,
             is_query: false,
+            code: Vec::new(),
             size: Vector2 { x: 0.0, y: 0.0 },
             scale: 1.0,
             paragraphs: HashMap::new(),
@@ -199,14 +207,28 @@ impl View {
 
     fn paragraph(&mut self, doc: &Document, line: usize) -> &Paragraph {
         let (column, margin) = (self.column(), self.margin());
+        let code = self.is_code(line);
         self.paragraphs.entry(line).or_insert_with(|| {
             let text = String::from(doc.text().slice(doc.line_range(line)));
             if self.is_query {
-                Paragraph::plain(&text, &self.fonts.query, column)
+                Paragraph::query(&text, &self.fonts.query, column)
+            } else if code {
+                Paragraph::plain(&text, &self.fonts.body, column)
             } else {
                 Paragraph::new(&text, &self.fonts, column, margin)
             }
         })
+    }
+
+    /// Finds the code blocks of a note that is shown for the first time.
+    pub fn note_opened(&mut self, text: &Rope) {
+        self.code = markdown::code_blocks(text.lines().map(Cow::<str>::from));
+        self.paragraphs.clear();
+    }
+
+    /// Whether `line` belongs to a code block.
+    pub fn is_code(&self, line: usize) -> bool {
+        self.code.iter().any(|block| block.contains(&line))
     }
 
     /// Drops the layouts that `change` made wrong and renumbers those after it.
@@ -224,6 +246,9 @@ impl View {
                 }
             })
             .collect();
+        if !self.is_query {
+            self.update_code(before, first..=old_last, after, first..=new_last);
+        }
         if self.scroll.line > old_last {
             self.scroll.line = self.scroll.line - old_last + new_last;
         } else if self.scroll.line > new_last {
@@ -231,6 +256,38 @@ impl View {
                 line: new_last,
                 y: 0.0,
             };
+        }
+    }
+
+    /// Finds the code blocks again if an edited line started or ended one, or could now.
+    fn update_code(
+        &mut self,
+        before: &Rope,
+        old_lines: RangeInclusive<usize>,
+        after: &Rope,
+        new_lines: RangeInclusive<usize>,
+    ) {
+        let (old_last, new_last) = (*old_lines.end(), *new_lines.end());
+        let fences = |text: &Rope, mut lines: RangeInclusive<usize>| {
+            lines.any(|line| markdown::is_fence(&Cow::<str>::from(text.line(line))))
+        };
+        if fences(before, old_lines) || fences(after, new_lines) {
+            let code = markdown::code_blocks(after.lines().map(Cow::<str>::from));
+            if code != self.code {
+                self.code = code;
+                self.paragraphs.clear();
+            }
+            return;
+        }
+        // The blocks are the same, but lines may have moved. The first and last line of a block
+        // did not change, except that an open block ends with the note.
+        for block in &mut self.code {
+            if block.start > old_last {
+                block.start = block.start - old_last + new_last;
+            }
+            if block.end > old_last {
+                block.end = block.end - old_last + new_last;
+            }
         }
     }
 
