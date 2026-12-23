@@ -255,6 +255,70 @@ fn a_hashtag_leads_to_the_other_notes_that_have_it() {
 }
 
 #[test]
+fn a_link_leads_to_its_note_and_alt_left_back() {
+    let tea = "see [[bread]] and [[Soup: hot]]";
+    let folders = folder_with(&[("Bread.md", "# Bread"), ("Tea.md", tea)]);
+    let session = Session::launch(&folders);
+    session.expect_line("library 2");
+    session.press(&[VK_HOME]);
+    for _ in 0..5 {
+        session.press(&[VK_RIGHT]);
+    }
+    session.press(&[VK_CONTROL, VK_RETURN]);
+    session.type_text(">");
+    folders.expect_file("Bread.md", "># Bread", PATIENCE);
+
+    // The caret is where it was, and the first key after Alt is not lost.
+    session.press(&[VK_MENU, VK_LEFT]);
+    session.type_text("!");
+    folders.expect_file("Tea.md", &tea.replace("[[bread", "[![bread"), PATIENCE);
+    session.press(&[VK_BACK]);
+
+    // This note does not exist yet, so following the link creates it.
+    session.press(&[VK_END]);
+    session.press(&[VK_CONTROL, VK_RETURN]);
+    session.type_text("x");
+    folders.expect_file("Soup hot.md", "# Soup: hot\nx", PATIENCE);
+    session.press(&[VK_MENU, VK_LEFT]);
+    session.type_text(".");
+    folders.expect_file("Tea.md", &format!("{tea}."), PATIENCE);
+}
+
+#[test]
+fn a_link_is_dotted_until_its_note_exists() {
+    let folders = folder_with(&[
+        ("mmmmmmmm.md", ""),
+        ("Tea.md", "[[mmmmmmmm]]\n[[wwwwwwww]]\n"),
+    ]);
+    let session = Session::launch(&folders);
+    session.expect_line("library 2");
+    let hint = match session.latest("mode ").as_str() {
+        "dark" => [0x8B, 0x98, 0x96],
+        _ => [0x5C, 0x67, 0x65],
+    };
+    let underline = |shot: &Shot, line: f32| {
+        let (left, top) = column(shot.size().0);
+        // Between the brackets, which reach below the letters.
+        let area = Area {
+            left: left + 20.0,
+            top: top + line * 30.0 + 24.0,
+            right: left + 80.0,
+            bottom: top + line * 30.0 + 29.0,
+        };
+        shot.count(&area, hint)
+    };
+    let shot = Shot::take(&session, "links");
+    let (solid, dotted) = (underline(&shot, 0.0), underline(&shot, 1.0));
+    assert!(dotted > 5, "the missing note's link has no line: {dotted}");
+    assert!(solid > 2 * dotted, "{solid} against {dotted} pixels");
+
+    fs::write(folders.notes().join("wwwwwwww.md"), "").unwrap();
+    session.expect_line("library 3");
+    let shot = Shot::take(&session, "links-exist");
+    assert_eq!(underline(&shot, 1.0), solid, "the link is still dotted");
+}
+
+#[test]
 fn hashtags_can_be_browsed() {
     let folders = folder_with(&[("A.md", "#one #two"), ("B.md", "#two\n```\n#code\n```")]);
     let session = Session::launch(&folders);
