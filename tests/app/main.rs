@@ -1246,3 +1246,24 @@ fn check_colors(session: &Session, shot: &Shot, may_be_accent: impl Fn(f32, f32)
         .find(|pixel| pixel.2 != caret && saturation(pixel.2) > 24);
     assert_eq!(colorful, None, "something besides the caret has a colour");
 }
+
+/// Temporary: stages the pictures of a quick note for the website.
+#[test]
+fn website_quick_note() {
+    for (light, name) in [(false, "dark"), (true, "light")] {
+        let folders = Folders::with_note("one");
+        let mut session = Session::launch(&folders);
+        let theme = UserTheme::remember();
+        if session.latest("mode ") != if light { "light" } else { "dark" } {
+            theme.switch(light);
+            session.expect_line("mode ");
+        }
+        session.ask_to_close();
+        session.expect_visible(session.window, false);
+        session.open_quick_note();
+        session.window = session.quick;
+        Shot::take(&session, &format!("web-quick-empty-{name}"));
+        session.type_text("Call the bakery\n- [ ] Order rye for Friday\nAsk about opening hours");
+        Shot::take(&session, &format!("web-quick-{name}"));
+    }
+}
