@@ -472,6 +472,11 @@ impl View {
             && visible.last().is_some_and(|(line, _)| *line >= last)
     }
 
+    pub fn visible_lines(&mut self, doc: &Document) -> Vec<usize> {
+        let visible = self.visible(doc);
+        visible.into_iter().map(|(line, _)| line).collect()
+    }
+
     /// The visible paragraphs with the y at which each starts.
     fn visible(&mut self, doc: &Document) -> Vec<(usize, f32)> {
         let mut line = self.scroll.line;

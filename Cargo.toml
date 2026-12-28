@@ -22,6 +22,7 @@ windows-text = "0.101"
 windows-window = "0.101"
 windows = { version = "0.101", features = [
     "Foundation",
+    "System_UserProfile",
     "UI_ViewManagement",
     "Win32_Foundation",
     "Win32_Globalization",

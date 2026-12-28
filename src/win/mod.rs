@@ -1,10 +1,12 @@
 mod app;
 mod frame;
 mod jump;
+mod menu;
 mod paint;
 mod paragraph;
 mod search;
 mod shell;
+mod spell;
 mod system;
 mod tray;
 mod tsf;

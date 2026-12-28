@@ -144,6 +144,11 @@ impl Canvas<'_> {
             }
         });
         drawn?;
+        for word in app.misspelled() {
+            for rect in app.range_rects(&word) {
+                self.wave(rect, palette);
+            }
+        }
         if let Some(composing) = app.composing() {
             for rect in app.range_rects(&composing) {
                 let y = rect.bottom - 5.0;
@@ -174,6 +179,22 @@ impl Canvas<'_> {
                 .fill_rect(&rect, self.paint(palette.caret, 1.0));
         }
         Ok(())
+    }
+
+    /// Marks a misspelled word.
+    fn wave(&self, word: Rect, palette: Palette) {
+        const STEP: f32 = 2.0;
+        const HEIGHT: f32 = 2.0;
+        let bottom = word.bottom - 4.0;
+        let point = |step: usize| Vector2 {
+            x: (word.left + step as f32 * STEP).min(word.right),
+            y: bottom - if step.is_multiple_of(2) { 0.0 } else { HEIGHT },
+        };
+        let ink = self.paint(palette.caret, 1.0);
+        for step in 0..(word.width() / STEP).ceil() as usize {
+            self.session
+                .draw_line(point(step), point(step + 1), ink, 1.0);
+        }
     }
 
     /// For parts of a layout. windows-canvas gives no access to its own brushes for that.

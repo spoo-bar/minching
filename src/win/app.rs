@@ -2,6 +2,7 @@ use super::frame;
 use super::jump::{self, RecentNote};
 use super::paragraph::Paragraph;
 use super::search::{Parked, Row, Search, tag_query};
+use super::spell::Spelling;
 use super::view::{Caret, Fonts, Hit, View};
 use super::watch::FolderWatch;
 use crate::autosave::{Autosaver, FileEvent};
@@ -210,6 +211,9 @@ pub struct App {
     edited_line: Option<usize>,
     /// Ways to complete the hashtag or link that is being typed, the one on the screen first.
     suggestions: VecDeque<Suggestion>,
+    spelling: Spelling,
+    /// The caret after the latest edit. While it stays there, the word may not be finished.
+    typed_at: Option<usize>,
     search: Option<Search>,
     library: Option<Library>,
     librarian: Option<(Librarian, Receiver<Library>)>,
@@ -262,6 +266,8 @@ impl App {
             words: None,
             edited_line: None,
             suggestions: VecDeque::new(),
+            spelling: Spelling::default(),
+            typed_at: None,
             search: None,
             library: None,
             librarian: None,
@@ -391,6 +397,7 @@ impl App {
         } else {
             self.text_edited(before, change)
         };
+        self.typed_at = Some(self.caret().at);
         self.hovered = None;
         self.update_pin();
         self.chrome.typed();
@@ -432,6 +439,94 @@ impl App {
                 library.complete_tag(typed)
             };
             self.suggestions = suggestions.into();
+        }
+    }
+
+    /// The visible lines that are prose, with their numbers.
+    fn visible_prose(&mut self) -> Vec<(usize, String)> {
+        if self.search.is_some() {
+            return Vec::new();
+        }
+        let mut lines = self.view.visible_lines(&self.doc);
+        lines.retain(|&line| !self.view.is_code(line));
+        let text = self.doc.text();
+        let with_text = |line| (line, line_text(text, line));
+        lines.into_iter().map(with_text).collect()
+    }
+
+    /// Has the visible lines checked that were not checked yet.
+    pub fn check_spelling(&mut self) {
+        let lines = self.visible_prose().into_iter().map(|(_, text)| text);
+        let lines: Vec<_> = lines.collect();
+        self.spelling.check(Postbox(self.hwnd), &lines);
+    }
+
+    /// Takes over the answers to that. Returns the words to underline if they are others now.
+    pub fn take_spelling(&mut self) -> Option<Vec<String>> {
+        if !self.spelling.take_answers() {
+            return None;
+        }
+        self.redraw();
+        let words = self.misspelled().into_iter();
+        let text = self.doc.text();
+        Some(words.map(|word| text.slice(word).to_string()).collect())
+    }
+
+    /// The visible words to underline.
+    pub fn misspelled(&mut self) -> Vec<Range<usize>> {
+        let lines = self.visible_prose();
+        let text = self.doc.text();
+        let mut words = Vec::new();
+        for (line, content) in lines {
+            let start = text.line_to_byte(line);
+            let chars = |error: &Range<usize>| {
+                text.byte_to_char(start + error.start)..text.byte_to_char(start + error.end)
+            };
+            words.extend(self.spelling.errors(&content).iter().map(chars));
+        }
+        let head = self.caret().at;
+        words.retain(|word| {
+            let is_unfinished = self.typed_at == Some(head) || self.composing.is_some();
+            !(is_unfinished && word.start <= head && head <= word.end)
+        });
+        words
+    }
+
+    /// Prepares a menu at a point, or without one at the caret. Returns the misspelled word there.
+    pub fn open_menu(&mut self, at: Option<Vector2>) -> Option<(Range<usize>, String)> {
+        // The word is wanted now, even if it was only just typed.
+        self.typed_at = None;
+        if let Some(at) = at {
+            let caret = self.hit(at).caret;
+            let selection = self.selection().range();
+            if !(selection.start..=selection.end).contains(&caret.at) || selection.is_empty() {
+                self.select(caret.at, caret);
+            }
+        }
+        let head = self.caret().at;
+        let mut words = self.misspelled().into_iter();
+        let word = words.find(|word| word.start <= head && head <= word.end)?;
+        let text = self.doc.text().slice(word.clone()).to_string();
+        Some((word, text))
+    }
+
+    pub fn suggest_spelling(&self, word: &str) -> Vec<String> {
+        self.spelling.suggest(word)
+    }
+
+    pub fn learn_word(&mut self, word: &str) {
+        self.spelling.learn(word);
+        self.redraw();
+    }
+
+    /// Replaces a word, unless something else is there by now.
+    pub fn correct(&mut self, range: Range<usize>, word: &str, by: &str) {
+        let is_there = self
+            .text()
+            .get_slice(range.clone())
+            .is_some_and(|text| text == word);
+        if is_there {
+            self.edit(|doc| Some(doc.replace(range, by, EditKind::Discrete)));
         }
     }
 
@@ -482,6 +577,18 @@ impl App {
     fn text_shown(&mut self, before: Rope, change: Change) -> TextEdit {
         let after = self.doc.text().clone();
         self.view.text_changed(&before, &after, change);
+        let line = before.char_to_line(change.start);
+        if before.char_to_line(change.old_end) == line && after.char_to_line(change.new_end) == line
+        {
+            let start = before.line_to_byte(line);
+            self.spelling.line_changed(
+                &line_text(&before, line),
+                line_text(&after, line),
+                before.char_to_byte(change.start) - start,
+                before.char_to_byte(change.old_end) - start,
+                after.char_to_byte(change.new_end) - start,
+            );
+        }
         self.events.layout = true;
         self.caret_moved(false);
         TextEdit {
@@ -877,6 +984,11 @@ impl App {
         };
         let cursor = shape.and_then(|shape| unsafe { LoadCursorW(None, shape) }.ok());
         unsafe { SetCursor(cursor) };
+    }
+
+    /// Whether a click at `at` does something else than place the caret.
+    pub fn is_control(&mut self, at: Vector2) -> bool {
+        self.on_folder_link(at) || self.row_at(at).is_some()
     }
 
     pub fn on_folder_link(&self, point: Vector2) -> bool {
@@ -1446,6 +1558,15 @@ impl Postbox {
     pub fn post(&self, message: u32) {
         let _ = unsafe { PostMessageW(Some(self.0), message, WPARAM(0), LPARAM(0)) };
     }
+}
+
+/// A line without its line break.
+fn line_text(text: &Rope, line: usize) -> String {
+    let mut text = String::from(text.line(line));
+    if text.ends_with('\n') {
+        text.pop();
+    }
+    text
 }
 
 fn start_saver(hwnd: HWND, note: &OpenNote, folder: &Folder) -> (Autosaver, Receiver<FileEvent>) {
