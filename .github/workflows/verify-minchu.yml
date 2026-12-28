@@ -1,0 +1,49 @@
+# Copy this to .github/workflows/verify-minchu.yml on your own branch, and remove it again
+# before review. SKILL.md, "Without a Windows desktop", has the steps.
+name: Verify Minchu
+
+on: push
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-minchu-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --bin minchu
+      - run: .\.claude\skills\verify-minchu\replay.ps1
+        shell: pwsh
+        timeout-minutes: 10
+      - name: Each command in a process of its own, from Bash
+        if: always()
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          m() { pwsh -NoProfile -File .claude/skills/verify-minchu/control-minchu.ps1 "$@"; }
+          out=$(m launch -Name separate); echo "$out"
+          m doctor
+          m type '\n\n- [ ] dash'
+          m keys ctrl+a ctrl+c
+          m expect-file Shopping.md '# Shopping\n- [ ] milk\n[ ] eggs\n- [ ] dash' || m files
+          if m expect-no-file Shopping.md; then echo "::error::a failed check exits with 0"; exit 1; fi
+          m clean
+          if m doctor; then echo "::error::doctor passes without an app"; exit 1; fi
+          ls target/verify-minchu target/verify-minchu/evidence/separate
+      - name: Windows PowerShell 5.1
+        if: always()
+        shell: cmd
+        timeout-minutes: 3
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\verify-minchu\replay.ps1 files
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: verify-minchu
+          path: target/verify-minchu/evidence
