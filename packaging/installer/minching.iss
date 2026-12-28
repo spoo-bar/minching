@@ -40,6 +40,10 @@ Filename: "{app}\minching.exe"; Description: "{cm:LaunchProgram,Minching}"; Flag
 [Registry]
 ; Minching adds this itself when it starts. The uninstaller only removes it.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "Minching"; ValueType: none; Flags: dontcreatekey uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\Minching.md"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueName: "Minching.md"; ValueType: none; Flags: dontcreatekey uninsdeletevalue
+Root: HKCU; Subkey: "Software\Minching"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueName: "Minching"; ValueType: none; Flags: dontcreatekey uninsdeletevalue
 
 [Code]
 // Closing the window leaves Minching running in the tray, so ask it to quit.

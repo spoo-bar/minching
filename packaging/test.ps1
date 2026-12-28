@@ -48,9 +48,13 @@ if ($second.HasExited) { throw 'Closing the window ended Minching' }
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $command = (Get-ItemProperty $run).Minching
 if ($command -ne "`"$installed\minching.exe`" --tray") { throw "Windows would start $command" }
+$class = 'HKCU:\Software\Classes\Minching.md'
+$command = (Get-Item "$class\shell\open\command").GetValue('')
+if ($command -ne "`"$installed\minching.exe`" `"%1`"") { throw "A double click would start $command" }
 Invoke-Setup "$installed\unins000.exe" $silent
 Wait-Until 'the exe is gone' { -not (Test-Path "$installed\minching.exe") }
 if ((Get-Item $run).Property -contains 'Minching') { throw 'Windows would still start Minching' }
+if (Test-Path $class) { throw 'Windows would still offer Minching for Markdown files' }
 
 Write-Host 'Chocolatey: install for everyone, start and uninstall'
 # The release does not exist yet, so a copy of the package takes the installer from dist.

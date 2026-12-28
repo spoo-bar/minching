@@ -73,9 +73,23 @@ impl Autosaver {
     /// `report` runs on the save thread after every attempt to save, and when another program
     /// changed the file.
     pub fn start(note: &OpenNote, report: impl Fn(FileEvent) + Send + 'static) -> Self {
+        Self::start_with(note, true, report)
+    }
+
+    /// For a file that is not in the notes folder: it keeps its name, whatever its title.
+    pub fn start_in_place(note: &OpenNote, report: impl Fn(FileEvent) + Send + 'static) -> Self {
+        Self::start_with(note, false, report)
+    }
+
+    fn start_with(
+        note: &OpenNote,
+        follows_title: bool,
+        report: impl Fn(FileEvent) + Send + 'static,
+    ) -> Self {
         let (messages, inbox) = mpsc::channel();
         let file = NoteFile {
             path: note.path.clone(),
+            follows_title,
             format: note.format,
             version: note.version,
             title: note
@@ -147,6 +161,8 @@ impl Drop for Autosaver {
 
 struct NoteFile<R> {
     path: PathBuf,
+    /// The title names the file, and links to it change with the title.
+    follows_title: bool,
     format: FileFormat,
     /// What the window's text is based on. `None` until there is a file.
     version: Option<Version>,
@@ -184,7 +200,7 @@ impl<R: Fn(FileEvent)> NoteFile<R> {
     /// A file that cannot be renamed now is renamed after the next edit.
     fn name(&mut self) {
         let Some(text) = &self.unnamed else { return };
-        if self.version.is_none() {
+        if self.version.is_none() || !self.follows_title {
             return;
         }
         let lines = || text.lines().map(Cow::<str>::from);
@@ -563,6 +579,19 @@ mod tests {
         }
         assert!(!store::is_unnamed_quick_note(&file("Quick notes.md")));
         assert!(store::is_unnamed_quick_note(&file("Quick note 12.md")));
+    }
+
+    #[test]
+    fn a_file_outside_the_notes_folder_keeps_its_name() {
+        let (dir, path) = note();
+        let other = dir.path().join("Other.md");
+        fs::write(&path, "# Old").unwrap();
+        fs::write(&other, "[[Old]]").unwrap();
+        let saver = Autosaver::start_in_place(&store::open_path(&path).unwrap(), |_| {});
+        saver.changed("# New".into());
+        drop(saver);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "# New");
+        assert_eq!(fs::read_to_string(&other).unwrap(), "[[Old]]");
     }
 
     #[test]

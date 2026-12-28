@@ -285,6 +285,60 @@ fn a_link_leads_to_its_note_and_alt_left_back() {
 }
 
 #[test]
+fn a_file_from_elsewhere_opens_and_saves_in_place() {
+    let folders = folder_with(&[("Plan.md", "plan"), ("Note.md", "one")]);
+    let elsewhere = folders.notes().parent().unwrap().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let (read_me, other) = (elsewhere.join("Read me.md"), elsewhere.join("other.md"));
+    fs::write(&read_me, "# Read me\nfirst").unwrap();
+    fs::write(&other, "other").unwrap();
+    let expect = |path: &Path, text: &str| {
+        let name = Path::new("..")
+            .join("elsewhere")
+            .join(path.file_name().unwrap());
+        folders.expect_file(name.to_str().unwrap(), text, PATIENCE);
+    };
+
+    // Started with a file, as by a double click. Its title does not name it.
+    let session = Session::launch_with(&folders, &read_me);
+    session.expect_line("library 2");
+    session.press(&[VK_END]);
+    session.type_text("!");
+    session.press(&[VK_DOWN]);
+    expect(&read_me, "# Read me!\nfirst");
+
+    // Started again while it runs, it opens the file in the same window.
+    let open = |path: &Path| {
+        let mut second = session::command(&folders).arg(path).spawn().unwrap();
+        assert!(second.wait().unwrap().success());
+        session.wait_until_idle();
+    };
+    open(&other);
+    session.type_text(">");
+    expect(&other, ">other");
+
+    // The search still shows the notes folder, and from there Alt+Left leads back.
+    open_search(&session, "plan");
+    session.press(&[VK_RETURN]);
+    session.type_text(">");
+    folders.expect_file("Plan.md", ">plan", PATIENCE);
+    session.press(&[VK_MENU, VK_LEFT]);
+    session.type_text("an");
+    expect(&other, ">another");
+
+    // A note in the folder is a note, however its path is written.
+    open(&elsewhere.join("..").join("notes").join("note.MD"));
+    session.type_text("# ");
+    session.close();
+    folders.expect_file("one.md", "# one", Duration::ZERO);
+    let session = Session::launch(&folders);
+    session.type_text("!");
+    folders.expect_file("one.md", "# one!", PATIENCE);
+    let files = fs::read_dir(&elsewhere).unwrap().count();
+    assert_eq!(files, 2);
+}
+
+#[test]
 fn a_quick_note_opens_while_the_window_is_closed() {
     let folders = Folders::with_note("one");
     let session = Session::launch(&folders);

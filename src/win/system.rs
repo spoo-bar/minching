@@ -19,7 +19,8 @@ use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+    COPYDATASTRUCT, CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard,
+    SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{
@@ -28,23 +29,24 @@ use windows::Win32::System::Memory::{
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::Performance::QueryPerformanceCounter;
 use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW,
+    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::UI::Shell::{
     FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_WANTNUKEWARNING, FOFX_RECYCLEONDELETE,
     FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, FileOperation, IFileOpenDialog,
-    IFileOperation, IShellItem, KF_FLAG_DONT_VERIFY, SHCreateItemFromParsingName,
-    SHGetKnownFolderPath, SIGDN_FILESYSPATH,
+    IFileOperation, IShellItem, KF_FLAG_DONT_VERIFY, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
+    SHChangeNotify, SHCreateItemFromParsingName, SHGetKnownFolderPath, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, GetSystemMetrics, HICON, HWND_BROADCAST, ICON_BIG,
-    IDI_APPLICATION, IDYES, IMAGE_ICON, LR_SHARED, LoadIconW, LoadImageW, MB_DEFBUTTON2,
-    MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW, PostMessageW,
-    RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SendMessageW, WM_SETICON,
+    ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GetPropW, GetSystemMetrics, HICON,
+    HWND_BROADCAST, ICON_BIG, IDI_APPLICATION, IDYES, IMAGE_ICON, LR_SHARED, LoadIconW, LoadImageW,
+    MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW, PostMessageW,
+    RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SMTO_NORMAL, SendMessageTimeoutW,
+    SendMessageW, SetPropW, WM_COPYDATA, WM_SETICON,
 };
-use windows::core::{Error, GUID, HSTRING, PCWSTR, PWSTR, Result, h, w};
+use windows::core::{BOOL, Error, GUID, HSTRING, PCWSTR, PWSTR, Result, h, w};
 
 /// The colours Windows is set to: dark when its background colour is dark.
 pub fn appearance(settings: &UISettings) -> Result<(Mode, AccentShades)> {
@@ -126,6 +128,85 @@ pub fn start_with_windows(start: bool) -> Result<()> {
         let size = size_of_val(&command[..]) as u32;
         let data = Some(command.as_ptr().cast());
         RegSetKeyValueW(HKEY_CURRENT_USER, RUN, NAME, REG_SZ.0, data, size).ok()
+    }
+}
+
+/// Offers Minching for Markdown files. Which app a double click opens is for the user to choose.
+/// The uninstaller in packaging/installer/minching.iss removes all of this.
+pub fn register_markdown() -> Result<()> {
+    let exe = std::env::current_exe()?.display().to_string();
+    let command = format!("\"{exe}\" \"%1\"");
+    let class = "Software\\Classes\\Minching.md";
+    let open = format!("{class}\\shell\\open\\command");
+    if user_value(&open, "").as_deref() == Some(&*command) {
+        return Ok(());
+    }
+    let app = "Software\\Minching\\Capabilities";
+    let types = format!("{app}\\FileAssociations");
+    let icon = format!("{exe},0");
+    for (key, name, value) in [
+        (class, "", "Markdown note"),
+        (&*format!("{class}\\DefaultIcon"), "", &*icon),
+        ("Software\\Classes\\.md\\OpenWithProgids", "Minching.md", ""),
+        (app, "ApplicationName", "Minching"),
+        (
+            app,
+            "ApplicationDescription",
+            "A calm, fast Markdown notes app",
+        ),
+        (&*types, ".md", "Minching.md"),
+        ("Software\\RegisteredApplications", "Minching", app),
+        // Last, because it says that the rest is there.
+        (&*open, "", &*command),
+    ] {
+        set_user_value(key, name, value)?;
+    }
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+    Ok(())
+}
+
+fn user_value(key: &str, name: &str) -> Option<String> {
+    let mut text = [0u16; 1024];
+    let mut size = size_of_val(&text) as u32;
+    let (key, name) = (HSTRING::from(key), HSTRING::from(name));
+    let data = Some(text.as_mut_ptr().cast());
+    let result = unsafe {
+        let size = Some(&raw mut size);
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &key,
+            &name,
+            RRF_RT_REG_SZ,
+            None,
+            data,
+            size,
+        )
+    };
+    result.ok().ok()?;
+    let end = text.iter().position(|&unit| unit == 0)?;
+    Some(String::from_utf16_lossy(&text[..end]))
+}
+
+fn set_user_value(key: &str, name: &str, value: &str) -> Result<()> {
+    let value: Vec<u16> = value.encode_utf16().chain([0]).collect();
+    let size = size_of_val(&value[..]) as u32;
+    let (key, name) = (HSTRING::from(key), HSTRING::from(name));
+    let data = Some(value.as_ptr().cast());
+    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &key, &name, REG_SZ.0, data, size) }.ok()
+}
+
+/// Marks a path in `WM_COPYDATA`, which any program can send.
+const PATH_DATA: usize = 0x4D69_6E63;
+
+pub fn received_path(lparam: LPARAM) -> Option<PathBuf> {
+    unsafe {
+        let data = &*(lparam.0 as *const COPYDATASTRUCT);
+        if data.dwData != PATH_DATA || data.lpData.is_null() {
+            return None;
+        }
+        let units = data.cbData as usize / 2;
+        let path = std::slice::from_raw_parts(data.lpData.cast::<u16>(), units);
+        Some(OsString::from_wide(path).into())
     }
 }
 
@@ -373,6 +454,34 @@ impl SingleInstance {
         }
     }
 
+    /// Lets `hand_over` find the window of this process.
+    pub fn mark(&self, window: HWND) {
+        let _ = unsafe { SetPropW(window, &self.name, Some(HANDLE(window.0))) };
+    }
+
+    /// Gives a path to the process that uses this state folder.
+    pub fn hand_over(state_dir: &Path, path: &Path) {
+        let name = HSTRING::from(Self::name(state_dir));
+        let path: Vec<u16> = path.as_os_str().encode_wide().collect();
+        let data = COPYDATASTRUCT {
+            dwData: PATH_DATA,
+            cbData: size_of_val(&path[..]) as u32,
+            lpData: path.as_ptr().cast_mut().cast(),
+        };
+        // That process may still be starting.
+        for _ in 0..100 {
+            if let Some(window) = marked_window(&name) {
+                let data = LPARAM(&raw const data as isize);
+                let (none, most) = (WPARAM(0), 5000);
+                unsafe {
+                    SendMessageTimeoutW(window, WM_COPYDATA, none, data, SMTO_NORMAL, most, None)
+                };
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     pub fn activate_message(&self) -> u32 {
         unsafe { RegisterWindowMessageW(&self.name) }
     }
@@ -380,6 +489,26 @@ impl SingleInstance {
     pub fn quit_message(&self) -> u32 {
         quit_message(&self.name.to_string_lossy())
     }
+}
+
+fn marked_window(name: &HSTRING) -> Option<HWND> {
+    struct Search<'a> {
+        name: &'a HSTRING,
+        found: Option<HWND>,
+    }
+    unsafe extern "system" fn check(window: HWND, search: LPARAM) -> BOOL {
+        unsafe {
+            let search = &mut *(search.0 as *mut Search);
+            if !GetPropW(window, search.name).is_invalid() {
+                search.found = Some(window);
+            }
+            search.found.is_none().into()
+        }
+    }
+    let mut search = Search { name, found: None };
+    // It returns an error when the search stops early, which means success here.
+    let _ = unsafe { EnumWindows(Some(check), LPARAM(&raw mut search as isize)) };
+    search.found
 }
 
 fn quit_message(name: &str) -> u32 {
