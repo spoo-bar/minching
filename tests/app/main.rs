@@ -899,6 +899,34 @@ fn a_second_start_shows_the_first_window_again() {
     }
 }
 
+#[test]
+fn misspelled_words_are_marked_once_they_are_finished() {
+    let folders =
+        Folders::with_note("A korrektt word, `mispeled` code, #mispeled and [[mispeled]]");
+    let session = Session::launch(&folders);
+    assert_eq!(session.expect_line("misspelled "), "korrektt");
+
+    // The word at the caret may still become right.
+    session.press(&[VK_CONTROL, VK_END]);
+    session.type_text("\nsome mispeled");
+    session.wait_until_idle();
+    assert_eq!(session.latest("misspelled "), "korrektt");
+    session.type_text(" text");
+    assert_eq!(session.expect_line("misspelled "), "korrektt|mispeled");
+    Shot::take(&session, "spelling");
+
+    // Shift+F10 opens the menu at the caret. The first row is the best suggestion.
+    session.press(&[VK_CONTROL, VK_LEFT]);
+    session.press(&[VK_LEFT]);
+    session.press(&[VK_SHIFT, VK_F10]);
+    session.expect_menu();
+    session.press(&[VK_DOWN]);
+    session.press(&[VK_RETURN]);
+    let text = "A korrektt word, `mispeled` code, #mispeled and [[mispeled]]\nsome misspelled text";
+    folders.expect_note(text, PATIENCE);
+    session.close();
+}
+
 /// Windows 11 shows the snap layouts over a window that can be maximised, while the mouse is
 /// where the window says that its Maximise button is.
 #[test]

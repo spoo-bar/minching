@@ -16,6 +16,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::w;
 
 pub const PATIENCE: Duration = Duration::from_secs(10);
 const QUIET: Duration = Duration::from_millis(300);
@@ -374,6 +375,17 @@ impl Session {
     }
 
     /// In DIPs.
+    /// Waits until a menu is open.
+    pub fn expect_menu(&self) {
+        let deadline = Instant::now() + PATIENCE;
+        // This is the class of all menus.
+        while unsafe { FindWindowW(w!("#32768"), None) }.is_err() {
+            assert!(Instant::now() < deadline, "no menu opened");
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(QUIET);
+    }
+
     /// What Minching tells Windows about a point, such as `HTMAXBUTTON`.
     pub fn hit_test(&self, x: f32, y: f32) -> u32 {
         let scale = self.scale();

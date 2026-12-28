@@ -58,6 +58,63 @@ impl Line {
     }
 }
 
+/// The line with spaces in place of everything that is not prose: symbols, code, hashtags, links,
+/// addresses, and names such as `main.rs` or `F12`. It has as many bytes as the line.
+pub fn prose(line: &str) -> String {
+    let parsed = Line::parse(line);
+    let mut hidden = parsed.tags;
+    hidden.push(0..parsed.body);
+    let symbols = parsed.spans.into_iter();
+    hidden.extend(symbols.filter_map(|(range, style)| (style == Style::Symbol).then_some(range)));
+    let mut at = parsed.body;
+    while let Some(char) = line[at..].chars().next() {
+        let start = at;
+        at = match char {
+            '\\' => after_escape(line, at),
+            '`' => after_code(line, at),
+            '[' if line[at..].starts_with("[[") => after_link(line, at),
+            '[' if after_link(line, at) > at + 1 => {
+                // The text of [a link](address) is prose.
+                let end = after_link(line, at);
+                let middle = line[at..end].find("](").map_or(at, |middle| at + middle);
+                hidden.push(middle..end);
+                at + 1
+            }
+            _ => {
+                at += char.len_utf8();
+                continue;
+            }
+        };
+        hidden.push(start..at);
+    }
+    let hide = |text: &str, hidden: Vec<Range<usize>>| {
+        let mut bytes = text.as_bytes().to_vec();
+        for range in hidden {
+            bytes[range].fill(b' ');
+        }
+        String::from_utf8(bytes).unwrap_or_default()
+    };
+    let prose = hide(line, hidden);
+    let mut names = Vec::new();
+    let mut start = 0;
+    for word in prose.split(char::is_whitespace) {
+        if is_name(word) {
+            names.push(start..start + word.len());
+        }
+        start += word.len();
+        start += prose[start..].chars().next().map_or(0, char::len_utf8);
+    }
+    hide(&prose, names)
+}
+
+/// Whether a dictionary cannot know this word, such as an address, a file or a number.
+fn is_name(word: &str) -> bool {
+    let word = word.trim_matches(|char: char| !char.is_alphanumeric());
+    let dot_inside = word.trim_end_matches('.').contains('.');
+    let has_digit = word.contains(|char: char| char.is_ascii_digit());
+    dot_inside || has_digit || word.contains("://") || word.contains(['@', '\\', '_'])
+}
+
 /// The first heading, without its symbols. Headings in code blocks do not count.
 pub fn title<L: AsRef<str>>(lines: impl IntoIterator<Item = L>) -> Option<String> {
     let mut code = CodeBlocks::default();
@@ -430,6 +487,28 @@ fn after_code(line: &str, open: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prose_leaves_out_what_no_dictionary_knows() {
+        for (line, expected) in [
+            ("## Grüße **an** alle", "   Grüße   an   alle"),
+            ("- [ ] Milch #einkauf kaufen", "      Milch          kaufen"),
+            ("siehe [[Mein Plan]] dazu", "siehe               dazu"),
+            ("run `carg tset` now", "run             now"),
+            (
+                "[der Text](https://a.de/x) hier",
+                " der Text                  hier",
+            ),
+            ("in main.rs, F12 und a@b.de.", "in              und        "),
+            ("snake_case und __fett__", "           und   fett  "),
+            ("Ende. Neuer Satz", "Ende. Neuer Satz"),
+            ("", ""),
+        ] {
+            let prose = prose(line);
+            assert_eq!(prose, expected);
+            assert_eq!(prose.len(), line.len());
+        }
+    }
 
     fn block_and_body(line: &str) -> (Block, &str) {
         let parsed = Line::parse(line);

@@ -5,6 +5,7 @@ use super::search::{ROW_LINE, ROW_PADDING, Row};
 use super::system;
 use super::view::LINE_HEIGHT;
 use crate::theme::{Palette, Rgb};
+use std::cell::RefCell;
 use std::ops::Range;
 use std::time::{Instant, SystemTime};
 use windows::Win32::Foundation::HWND;
@@ -14,7 +15,7 @@ use windows::Win32::Graphics::DirectWrite::{DWRITE_TEXT_RANGE, IDWriteTextLayout
 use windows::Win32::Graphics::Dxgi::{DXGI_MWA_NO_ALT_ENTER, IDXGIFactory};
 use windows::core::{Interface, Result};
 use windows_canvas::{
-    Brush, ColorF, DrawingSession, GpuDevice, Rect, RoundedRect, SwapChain, Vector2,
+    Bitmap, Brush, ColorF, DrawingSession, GpuDevice, Rect, RoundedRect, SwapChain, Vector2,
 };
 use windows_text::{FontWeight, TextFormat, TextLayout};
 
@@ -24,9 +25,13 @@ const AFTER_KEY: f32 = 7.0;
 const BETWEEN: f32 = 14.0;
 const GENERAL_KEYS: [(&str, &str); 2] = [("Ctrl K", "Find or create"), ("Ctrl D", "Today")];
 
+/// The wave below misspelled words, with the colour and scale that it was made for.
+type Wave = ((Rgb, f32), Bitmap);
+
 pub struct Painter {
     chain: SwapChain,
     brush: Brush,
+    wave: RefCell<Option<Wave>>,
 }
 
 impl Painter {
@@ -42,7 +47,11 @@ impl Painter {
         let dpi = frame::scale(hwnd) * 96.0;
         chain.set_dpi(dpi, dpi);
         let brush = chain.create_solid_brush(ColorF::BLACK)?;
-        Ok(Self { chain, brush })
+        Ok(Self {
+            chain,
+            brush,
+            wave: RefCell::default(),
+        })
     }
 
     pub fn resized(mut self, hwnd: HWND) -> Result<Self> {
@@ -59,6 +68,7 @@ impl Painter {
         let canvas = Canvas {
             session: &session,
             brush: &self.brush,
+            wave: &self.wave,
             scale: app.view().scale(),
         };
         session.clear(color(app.palette.page, 1.0));
@@ -78,6 +88,30 @@ fn color(Rgb(r, g, b): Rgb, opacity: f32) -> ColorF {
         a: opacity,
         ..ColorF::from_rgb8(r, g, b)
     }
+}
+
+/// A wave as wide as the text column, in premultiplied BGRA, with its size in pixels.
+fn wave_pixels(Rgb(red, green, blue): Rgb, scale: f32) -> (Vec<u8>, u32, u32) {
+    const WIDTH: f32 = 640.0;
+    const HEIGHT: f32 = 4.0;
+    const STROKE: f32 = 1.0;
+    let (width, height) = (
+        (WIDTH * scale).ceil() as u32,
+        (HEIGHT * scale).ceil() as u32,
+    );
+    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+    for row in 0..height {
+        for column in 0..width {
+            let (x, y) = ((column as f32 + 0.5) / scale, (row as f32 + 0.5) / scale);
+            // It goes up and down by 2 at 45 degrees.
+            let line = 1.0 + (x % 4.0 - 2.0).abs();
+            let distance = (y - line).abs() * std::f32::consts::FRAC_1_SQRT_2;
+            let covered = ((STROKE / 2.0 - distance) * scale + 0.5).clamp(0.0, 1.0);
+            let part = |channel: u8| (f32::from(channel) * covered).round() as u8;
+            pixels.extend([part(blue), part(green), part(red), part(255)]);
+        }
+    }
+    (pixels, width, height)
 }
 
 /// A title that leaves room for the rest of the footer.
@@ -117,6 +151,7 @@ fn set_brush(
 struct Canvas<'a> {
     session: &'a DrawingSession<'a>,
     brush: &'a Brush,
+    wave: &'a RefCell<Option<Wave>>,
     scale: f32,
 }
 
@@ -144,6 +179,10 @@ impl Canvas<'_> {
             }
         });
         drawn?;
+        let words = app.misspelled_rects();
+        if !words.is_empty() {
+            self.waves(&words, palette)?;
+        }
         if let Some(composing) = app.composing() {
             for rect in app.range_rects(&composing) {
                 let y = rect.bottom - 5.0;
@@ -172,6 +211,31 @@ impl Canvas<'_> {
         {
             self.session
                 .fill_rect(&rect, self.paint(palette.caret, 1.0));
+        }
+        Ok(())
+    }
+
+    /// Marks misspelled words. A picture of the wave is much faster to draw than its many lines.
+    fn waves(&self, words: &[Rect], palette: Palette) -> Result<()> {
+        let mut wave = self.wave.borrow_mut();
+        let key = (palette.caret, self.scale);
+        let picture = match &mut *wave {
+            Some((drawn, picture)) if *drawn == key => picture,
+            wave => {
+                let (pixels, width, height) = wave_pixels(palette.caret, self.scale);
+                let picture = self.session.create_bitmap(&pixels, width, height)?;
+                &mut wave.insert((key, picture)).1
+            }
+        };
+        let snap = |dips: f32| (dips * self.scale).round() / self.scale;
+        let (width, height) = (picture.width() / self.scale, picture.height() / self.scale);
+        for word in words {
+            let (left, top) = (snap(word.left), snap(word.bottom - 7.0));
+            let whole = Rect::from_xywh(left, top, width, height);
+            let part = Rect::from_xywh(left, top, word.width().min(width), height);
+            self.session.with_clip(&part, || {
+                self.session.draw_bitmap(picture, &whole, 1.0);
+            });
         }
         Ok(())
     }
