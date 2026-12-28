@@ -4,7 +4,7 @@ use super::Shell;
 use super::command::Command;
 use crate::theme::{Mode, Palette};
 use crate::win::app::App;
-use crate::win::paint::Painter;
+use crate::win::paint::{Painter, Presented};
 use crate::win::{frame, system};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{
@@ -17,7 +17,6 @@ use windows::core::{BOOL, Result};
 use windows_canvas::Vector2;
 
 impl Shell {
-    /// Shows the window for the first time, with its first frame already drawn.
     pub fn show(&self) -> Result<()> {
         self.was_shown.set(true);
         let placement = if self.is_main {
@@ -45,10 +44,8 @@ impl Shell {
         Ok(())
     }
 
-    /// Shows the window, wherever it is.
     pub fn come_forward(&self) {
         if !self.was_shown.get() {
-            // Minchu started without a window, maybe long ago.
             let opened = self.places.borrow().open_note();
             if let Ok((note, folder)) = opened {
                 self.with(|app| app.open_note(&note, folder));
@@ -65,16 +62,10 @@ impl Shell {
         }
     }
 
-    /// Shows a hidden window with a frame that is already drawn, in front of all others.
-    ///
-    /// Windows takes about 13 ms to give a window the focus, so the window is on the screen before
-    /// that. Until it is in front, only a topmost window is sure to be above the others.
     pub(super) fn appear(&self) {
         self.cloak(true);
         self.move_to(HWND_TOPMOST, SWP_SHOWWINDOW);
-        // Its first frame has a caret, although the focus is still to come.
-        self.with(|app| app.focused = true);
-        let drawn = self.render();
+        let drawn = self.render_as_if_focused();
         self.cloak(false);
         if drawn.is_ok()
             && let Some(trace) = &self.trace
@@ -83,7 +74,15 @@ impl Shell {
         }
         let _ = unsafe { SetForegroundWindow(self.hwnd) };
         self.move_to(HWND_NOTOPMOST, SET_WINDOW_POS_FLAGS(0));
-        // Without the focus after all, there must be no caret.
+        self.show_actual_focus();
+    }
+
+    fn render_as_if_focused(&self) -> Result<()> {
+        self.with(|app| app.focused = true);
+        self.render()
+    }
+
+    fn show_actual_focus(&self) {
         let focused = unsafe { GetFocus() } == self.hwnd;
         self.with(|app| {
             if app.focused != focused {
@@ -93,7 +92,6 @@ impl Shell {
         });
     }
 
-    /// Changes only what is in front of the window, and what `flags` say.
     fn move_to(&self, place: HWND, flags: SET_WINDOW_POS_FLAGS) {
         let flags = flags | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
         let _ = unsafe { SetWindowPos(self.hwnd, Some(place), 0, 0, 0, 0, flags) };
@@ -132,7 +130,6 @@ impl Shell {
         }
     }
 
-    /// Draws one frame and shows it. Rebuilds the painter once if the graphics device is lost.
     pub fn render(&self) -> Result<()> {
         let _ = unsafe { ValidateRect(Some(self.hwnd), None) };
         let Ok(mut painter) = self.painter.try_borrow_mut() else {
@@ -155,8 +152,8 @@ impl Shell {
                 None => None,
             };
             match drawn {
-                Some(Ok(true)) | None => return Ok(()),
-                Some(Ok(false)) => {}
+                Some(Ok(Presented::OnScreen)) | None => return Ok(()),
+                Some(Ok(Presented::DeviceLost)) => {}
                 Some(Err(error)) => result = Err(error),
             }
             *painter = None;
@@ -170,7 +167,6 @@ impl Shell {
             let _ = unsafe { ValidateRect(Some(self.hwnd), None) };
             return;
         }
-        // Whatever comes next, a resize or a key, draws again.
         if self.render().is_ok()
             && let Some(trace) = &self.trace
         {
@@ -178,7 +174,6 @@ impl Shell {
         }
         self.with(|app| {
             app.schedule_chrome();
-            // After the frame, which must not wait for this.
             if self.is_ready.get() {
                 app.check_spelling();
             }
@@ -190,7 +185,6 @@ impl Shell {
             return;
         }
         if let Ok(mut painter) = self.painter.try_borrow_mut() {
-            // Without a painter, render() builds one that fits.
             *painter = painter
                 .take()
                 .and_then(|painter| painter.resized(self.hwnd).ok());

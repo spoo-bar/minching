@@ -29,18 +29,14 @@ const IDLE: Duration = Duration::from_millis(40);
 
 const NOTE: &str = "Einkauf\n\nMilch, Brot und Käse. Danach die Bücher zur Bibliothek bringen.\n";
 
-/// The time from an event to its frame, in milliseconds.
 #[derive(Clone, Copy)]
 pub struct Latency {
-    /// When the app had handed the frame to Windows.
     pub presented: f64,
-    /// When Windows had put the frame on the screen.
     pub composed: f64,
 }
 
 pub struct Scratch {
     dir: PathBuf,
-    /// How many notes there are besides the open one.
     others: usize,
 }
 
@@ -82,7 +78,6 @@ impl Scratch {
     }
 }
 
-/// About 2 KB of text that differs from note to note.
 fn other_note(number: usize) -> String {
     const WORDS: [&str; 16] = [
         "Brot",
@@ -136,7 +131,6 @@ pub struct Session<'a> {
 }
 
 impl<'a> Session<'a> {
-    /// Starts the app and waits for its first frame.
     pub fn launch(app: &Path, scratch: &'a Scratch) -> Result<Self> {
         scratch.reset()?;
         let mut command = Command::new(app);
@@ -155,7 +149,6 @@ impl<'a> Session<'a> {
             .map_err(|error| format!("could not start {}: {error}", app.display()))?;
         let output = app.stdout.take();
         let (_, trace) = mpsc::channel();
-        // From here on, dropping the session ends the app.
         let mut session = Self {
             app,
             trace,
@@ -175,7 +168,6 @@ impl<'a> Session<'a> {
         Ok(session)
     }
 
-    /// Waits until everything that starts after the first frame is running.
     pub fn wait_until_ready(&self) -> Result<()> {
         self.wait("the end of its startup", |line| {
             matches!(line, Trace::Ready).then_some(())
@@ -183,7 +175,6 @@ impl<'a> Session<'a> {
         self.wait_until_idle()
     }
 
-    /// Types letters, spaces and newlines, and returns the latency of each key.
     pub fn type_keys(&self, text: &str) -> Result<Vec<Latency>> {
         bring_to_front(self.window)?;
         self.wait_until_idle()?;
@@ -205,14 +196,11 @@ impl<'a> Session<'a> {
             .collect()
     }
 
-    /// Opens the search once all notes are read, types `text`, and returns the latency of each
-    /// key.
     pub fn search(&self, text: &str) -> Result<Vec<Latency>> {
         let all = |line| match line {
             Trace::Library(count) if count == self.scratch.others + 1 => Some(()),
             _ => None,
         };
-        // Reading thousands of notes for the first time takes a while.
         self.wait_within(Duration::from_secs(60), "that it read all notes", all)?;
         bring_to_front(self.window)?;
         self.wait_until_idle()?;
@@ -221,7 +209,6 @@ impl<'a> Session<'a> {
         self.type_keys(text)
     }
 
-    /// Closes the window, so that Minchu runs only in the tray.
     pub fn close_to_tray(&self) -> Result<()> {
         unsafe { PostMessageW(Some(self.window), WM_CLOSE, WPARAM(0), LPARAM(0)) }?;
         let deadline = Instant::now() + PATIENCE;
@@ -234,19 +221,16 @@ impl<'a> Session<'a> {
         self.wait_until_idle()
     }
 
-    /// Opens a quick note from the tray by its keys.
     pub fn quick_note(&self) -> Result<Latency> {
         let pressed = now()?;
         press_keys(&[VK_CONTROL, VK_MENU, VK_N])?;
         self.next_frame(pressed, "a quick note. Another app may use Ctrl+Alt+N")
     }
 
-    /// See [`memory`].
     pub fn memory(&self) -> Result<Memory> {
         memory(HANDLE(self.app.as_raw_handle()))
     }
 
-    /// Proves that the measured keys really were typed into the note.
     pub fn check_saved(&self, typed: &str) -> Result<()> {
         let expected = NOTE.len() + typed.len();
         let deadline = Instant::now() + PATIENCE;
@@ -268,7 +252,6 @@ impl<'a> Session<'a> {
 
     fn next_frame(&self, since: i64, awaited: &str) -> Result<Latency> {
         let (presented, composed) = self.wait(awaited, |line| match line {
-            // A frame that was already on its way does not show the event.
             Trace::Frame {
                 presented,
                 composed,
@@ -422,7 +405,6 @@ pub fn press(c: char) -> Result<()> {
     press_keys(&[key])
 }
 
-/// Holds the keys down in this order, then lets go of them.
 pub fn press_keys(keys: &[VIRTUAL_KEY]) -> Result<()> {
     let event = |key: &VIRTUAL_KEY, flags| INPUT {
         r#type: INPUT_KEYBOARD,

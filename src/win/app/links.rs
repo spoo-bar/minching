@@ -11,22 +11,16 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::path::Path;
 
-/// What a hashtag or link in a note leads to.
 pub enum Target {
-    /// A hashtag, and how many notes have it.
     Tag(String, usize),
     Note(String),
-    /// A link to a note that does not exist yet.
     NoNote(String),
 }
 
-/// Answers whether a link leads to a note, while the text is drawn.
 pub struct Titles<'a> {
-    /// `None` until the notes have been read. Until then every note is taken to exist.
     library: Option<&'a Library>,
     path: &'a Path,
     text: &'a Rope,
-    /// The open note's title, which can be newer than in the library.
     open: OnceCell<String>,
 }
 
@@ -53,7 +47,6 @@ impl<'a> Titles<'a> {
 }
 
 impl App {
-    /// The hashtag or link at an offset of the note. Both of its ends count.
     fn target_at(&self, at: usize) -> Option<Target> {
         let line = self.text().char_to_line(at);
         if self.search.is_some() || self.view.is_code(line) {
@@ -88,7 +81,6 @@ impl App {
         self.target_at(self.caret().at)
     }
 
-    /// What Ctrl+Enter or a Ctrl+click at this offset leads to.
     pub fn choose_at(&self, at: usize) -> Option<Choice> {
         Some(match self.target_at(at)? {
             Target::Tag(tag, _) => Choice::Tag(tag),
@@ -107,7 +99,6 @@ impl App {
         Titles::new(self.library.as_ref(), &self.note.path, self.doc.text())
     }
 
-    /// From a daily note, the one before or after it.
     pub fn choose_day(&self, later: bool) -> Option<Choice> {
         let note = self.day_beside(later)?;
         Some(Choice::Open(note.path.clone()))
@@ -122,7 +113,6 @@ impl App {
         library.day_beside(day, later).map(|note| &**note)
     }
 
-    /// The title of the daily note that Alt+Up leads to.
     pub fn earlier_day(&self) -> Option<String> {
         self.day_beside(false).map(|note| note.title.clone())
     }

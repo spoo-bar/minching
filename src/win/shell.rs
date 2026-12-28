@@ -1,7 +1,3 @@
-//! Window messages change small things at once and queue everything that touches the text as a
-//! [`Command`]. The main loop runs the commands when no message, text service or borrow is
-//! active. That gives edits, dialogs and notifications a place where nothing can re-enter.
-
 mod background;
 mod closing;
 mod command;
@@ -42,7 +38,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::Result;
 
-/// What all windows use.
 #[derive(Clone)]
 pub struct Shared {
     pub windows: Rc<Windows>,
@@ -53,7 +48,6 @@ pub struct Shared {
     pub jump: Rc<JumpList>,
 }
 
-/// Messages with numbers that Windows chooses.
 #[derive(Clone, Copy)]
 pub struct Messages {
     pub activate: u32,
@@ -61,27 +55,19 @@ pub struct Messages {
     pub taskbar: u32,
 }
 
-/// A window with a note in it: the main one, one beside it, or the small one for a quick note.
-/// Only the main one looks after the tray and the settings.
 pub struct Shell {
     hwnd: HWND,
     is_main: bool,
     is_quick: bool,
     windows: Rc<Windows>,
-    /// The main loop must destroy the window.
     is_closed: Cell<bool>,
-    /// The main window's quick note, and the other way round.
     other: RefCell<Weak<Shell>>,
     tray: RefCell<Option<Tray>>,
     jump: Rc<JumpList>,
-    /// The window has been on the screen, so it is set up.
     was_shown: Cell<bool>,
-    /// The first note was opened as a file, so it is there to be read.
     starts_at_top: Cell<bool>,
-    /// Everything that comes after the first frame is running.
     is_ready: Cell<bool>,
     has_background: Cell<bool>,
-    /// The app that was in front before the quick note.
     returns_to: Cell<HWND>,
     app: RefCell<App>,
     painter: RefCell<Option<Painter>>,
@@ -89,14 +75,11 @@ pub struct Shell {
     graphics: Rc<Graphics>,
     text_input: OnceCell<TextInput>,
     commands: RefCell<VecDeque<Command>>,
-    /// The main loop is dispatching a message and will look at the queue afterwards.
     dispatching: Cell<bool>,
-    /// The area whose leave message is still to come.
     tracked: Cell<Option<TRACKMOUSEEVENT_FLAGS>>,
     pressed: Cell<Option<Control>>,
     last_click: Cell<Option<Click>>,
     high_surrogate: Cell<Option<u16>>,
-    /// The window is being put in its place, with a size that already suits that monitor.
     placing: Cell<bool>,
     colors: UISettings,
     mode: Cell<Mode>,
@@ -142,7 +125,6 @@ impl Shell {
             was_shown: Cell::new(false),
             starts_at_top: Cell::new(at_top),
             is_ready: Cell::new(false),
-            // The other windows open after that has started.
             has_background: Cell::new(!is_main),
             returns_to: Cell::new(HWND::default()),
             app: RefCell::new(app),
@@ -192,20 +174,15 @@ impl Shell {
         self.text_input.get()
     }
 
-    /// `None` only if the app is in use further up the stack. The design rules that out, and
-    /// if it happens anyway a lost message is better than a crash.
     pub fn with<R>(&self, f: impl FnOnce(&mut App) -> R) -> Option<R> {
         self.app.try_borrow_mut().ok().map(|mut app| f(&mut app))
     }
 
-    /// Runs `command` from the main loop, after the current message.
     pub fn queue(&self, command: Command) {
         self.commands.borrow_mut().push_back(command);
         self.wake();
     }
 
-    /// Makes the main loop look at the queue and the events, even if this message came in while
-    /// it was waiting for one.
     pub fn wake(&self) {
         if !self.dispatching.get() {
             let _ = unsafe { PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0)) };
@@ -370,7 +347,6 @@ impl Shell {
     }
 
     fn finish_start(self: &Rc<Self>) {
-        // Without TSF, typing still works through WM_CHAR.
         if let Ok(input) = TextInput::activate(self) {
             let _ = self.text_input.set(input);
         }

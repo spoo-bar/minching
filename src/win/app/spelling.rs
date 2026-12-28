@@ -6,7 +6,6 @@ use std::ops::Range;
 use windows_canvas::{Rect, Vector2};
 
 impl App {
-    /// The visible lines that are prose, with their numbers.
     fn visible_prose(&mut self) -> Vec<(usize, String)> {
         if self.search.is_some() {
             return Vec::new();
@@ -18,14 +17,12 @@ impl App {
         lines.into_iter().map(with_text).collect()
     }
 
-    /// Has the visible lines checked that were not checked yet.
     pub fn check_spelling(&mut self) {
         let lines = self.visible_prose().into_iter().map(|(_, text)| text);
         let lines: Vec<_> = lines.collect();
         self.spelling.check(Postbox(self.hwnd), &lines);
     }
 
-    /// Takes over the answers to that. Returns the words to underline if they are others now.
     pub fn take_spelling(&mut self) -> Option<Vec<String>> {
         if !self.spelling.take_answers() {
             return None;
@@ -36,7 +33,6 @@ impl App {
         Some(words.map(|word| text.slice(word).to_string()).collect())
     }
 
-    /// The visible words to underline.
     fn misspelled(&mut self) -> Vec<Range<usize>> {
         let lines = self.misspelled_in_lines();
         let text = self.doc.text();
@@ -50,7 +46,6 @@ impl App {
         lines.into_iter().flat_map(chars).collect()
     }
 
-    /// The same as bytes in each line.
     fn misspelled_in_lines(&mut self) -> Vec<(usize, Vec<Range<usize>>)> {
         let lines = self.visible_prose();
         let text = self.doc.text();
@@ -71,7 +66,6 @@ impl App {
         misspelled
     }
 
-    /// Where the words to underline are.
     pub fn misspelled_rects(&mut self) -> Vec<Rect> {
         let lines = self.misspelled_in_lines();
         if lines.is_empty() {
@@ -80,9 +74,7 @@ impl App {
         self.view.error_rects(&self.doc, &lines)
     }
 
-    /// Prepares a menu at a point, or without one at the caret. Returns the misspelled word there.
     pub fn open_menu(&mut self, at: Option<Vector2>) -> Option<(Range<usize>, String)> {
-        // The word is wanted now, even if it was only just typed.
         self.typed_at = None;
         if let Some(at) = at {
             let caret = self.hit(at).caret;
@@ -107,7 +99,6 @@ impl App {
         self.redraw();
     }
 
-    /// Replaces a word, unless something else is there by now.
     pub fn correct(&mut self, range: Range<usize>, word: &str, by: &str) {
         let is_there = self
             .text()

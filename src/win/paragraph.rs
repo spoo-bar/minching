@@ -1,6 +1,3 @@
-//! One line of the note, laid out: its marker, and beside that its body, which wraps on its own.
-//! Offsets are bytes in the line, lengths are DIPs from the left edge of the text column.
-
 use super::search::tag_query;
 use super::view::Fonts;
 use crate::markdown::{Block, Line, Style};
@@ -10,7 +7,6 @@ use windows_text::{FontWeight, TextFormat, TextLayout};
 
 const MARKER_GAP: f32 = 12.0;
 const BOX_SIZE: f32 = 20.0;
-/// The body keeps at least this width, however deep a list item is indented.
 const NARROWEST: f32 = 60.0;
 
 const UNLIMITED: f32 = 1e6;
@@ -20,7 +16,6 @@ pub struct Face {
     pub format: TextFormat,
     pub size: f32,
     pub line_height: f32,
-    /// How far below the top of a line its letters stand.
     pub baseline: f32,
 }
 
@@ -29,15 +24,13 @@ pub struct Paragraph {
     pub body: TextLayout,
     body_start: usize,
     pub body_x: f32,
-    /// Parts of the body, in its own offsets.
     pub dimmed: Vec<Range<usize>>,
     underlined: Vec<Underlined>,
-    errors: Errors,
+    errors: ErrorRects,
     baseline: f32,
     pub line_height: f32,
     pub caret_height: f32,
     text_height: f32,
-    /// With the space below it.
     pub height: f32,
 }
 
@@ -49,15 +42,14 @@ struct Underlined {
 
 /// The misspelled words of the latest request, and where they are.
 #[derive(Default)]
-struct Errors {
-    words: Vec<Range<usize>>,
+struct ErrorRects {
+    errors: Vec<Range<usize>>,
     rects: Vec<Rect>,
 }
 
 struct Marker {
     x: f32,
     layout: TextLayout,
-    /// Drawn in place of the symbols.
     checkbox: Option<Checkbox>,
 }
 
@@ -65,7 +57,6 @@ struct Marker {
 pub struct Checkbox {
     pub area: Rect,
     pub done: bool,
-    /// Of the symbols that it stands for.
     start: usize,
 }
 
@@ -77,8 +68,6 @@ pub struct ParagraphHit {
 }
 
 impl Paragraph {
-    /// `margin` is the room for the marks of a heading left of the column. Without enough of it
-    /// they are the start of the body.
     pub fn new(text: &str, fonts: &Fonts, column: f32, margin: f32) -> Self {
         let line = Line::parse(text);
         let (face, below) = match line.block {
@@ -142,7 +131,7 @@ impl Paragraph {
             body_x,
             dimmed,
             underlined,
-            errors: Errors::default(),
+            errors: ErrorRects::default(),
             baseline: face.baseline,
             line_height: face.line_height,
             caret_height: (face.size * 4.0 / 3.0).round(),
@@ -151,7 +140,6 @@ impl Paragraph {
         }
     }
 
-    /// Without any Markdown.
     pub fn plain(text: &str, face: &Face, column: f32) -> Self {
         let body = TextLayout::new(text, &face.format, column, f32::MAX);
         let height = body.metrics().height.max(face.line_height);
@@ -162,7 +150,7 @@ impl Paragraph {
             body_x: 0.0,
             dimmed: Vec::new(),
             underlined: Vec::new(),
-            errors: Errors::default(),
+            errors: ErrorRects::default(),
             baseline: face.baseline,
             line_height: face.line_height,
             caret_height: (face.size * 4.0 / 3.0).round(),
@@ -171,7 +159,6 @@ impl Paragraph {
         }
     }
 
-    /// The query of a search. The `#` of a hashtag is dimmed, as in a note.
     pub fn query(text: &str, face: &Face, column: f32) -> Self {
         let mut paragraph = Self::plain(text, face, column);
         if tag_query(text.trim()).is_some_and(|tag| !tag.is_empty()) {
@@ -181,7 +168,6 @@ impl Paragraph {
         paragraph
     }
 
-    /// Where to draw thin lines, each 1 DIP high, and for a link the title that it leads to.
     pub fn underlines(&self) -> impl Iterator<Item = (Rect, Option<&str>)> {
         const BELOW_BASELINE: f32 = 5.0;
         self.underlined
@@ -201,7 +187,6 @@ impl Paragraph {
         self.marker.as_ref()?.checkbox
     }
 
-    /// The marker's symbols and their x, unless a checkbox is drawn instead.
     pub fn symbols(&self) -> Option<(f32, &TextLayout)> {
         let marker = self.marker.as_ref()?;
         marker
@@ -210,8 +195,6 @@ impl Paragraph {
             .then_some((marker.x, &marker.layout))
     }
 
-    /// The x of a caret and the top of its visual line. At a soft wrap an `upstream` caret is at
-    /// the end of the first line.
     pub fn caret(&self, at: usize, upstream: bool) -> Vector2 {
         if let Some(marker) = &self.marker
             && at < self.body_start
@@ -256,7 +239,6 @@ impl Paragraph {
         }
     }
 
-    /// One or more rectangles per visual line.
     pub fn rects(&self, range: Range<usize>) -> Vec<Rect> {
         let mut rects = Vec::new();
         if range.start < self.body_start {
@@ -275,28 +257,26 @@ impl Paragraph {
     /// The rectangles of all `errors`, down to the baseline of each. They are kept, because most
     /// keys change only one line.
     pub fn error_rects(&mut self, errors: &[Range<usize>]) -> &[Rect] {
-        if self.errors.words != errors {
+        if self.errors.errors != errors {
             let rects = errors.iter().flat_map(|error| self.rects(error.clone()));
             let rects = rects.map(|rect| Rect {
                 bottom: rect.top + self.baseline,
                 ..rect
             });
-            self.errors = Errors {
-                words: errors.to_vec(),
+            self.errors = ErrorRects {
+                errors: errors.to_vec(),
                 rects: rects.collect(),
             };
         }
         &self.errors.rects
     }
 
-    /// A y in the visual line below the one at `top`. `None` below the last one.
-    pub fn line_below(&self, top: f32) -> Option<f32> {
+    pub fn y_of_line_below(&self, top: f32) -> Option<f32> {
         let y = top + self.line_height * 1.5;
         (y < self.text_height).then_some(y)
     }
 
-    /// A y in the visual line above the one at `top`. `None` above the first one.
-    pub fn line_above(&self, top: f32) -> Option<f32> {
+    pub fn y_of_line_above(&self, top: f32) -> Option<f32> {
         let y = top - self.line_height * 0.5;
         (y > 0.0).then_some(y)
     }
@@ -342,7 +322,6 @@ impl Marker {
         end + MARKER_GAP
     }
 
-    /// The symbols behind a checkbox are not on the screen, so the caret is before or after it.
     fn caret_x(&self, at: usize) -> f32 {
         match self.checkbox {
             Some(checkbox) if at > checkbox.start => self.body_x(),

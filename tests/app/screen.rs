@@ -15,7 +15,6 @@ pub struct Shot {
     pixels: Vec<Color>,
 }
 
-/// An area in DIPs from the top left of the window.
 pub struct Area {
     pub left: f32,
     pub top: f32,
@@ -24,8 +23,6 @@ pub struct Area {
 }
 
 impl Shot {
-    /// Takes a picture once the window has come to rest, and keeps it as `name`.bmp for people
-    /// if `MINCHU_SCREENSHOTS` names a folder.
     pub fn take(session: &Session, name: &str) -> Self {
         session.wait_until_idle();
         assert!(session.is_in_front(), "another window covers Minchu");
@@ -48,7 +45,6 @@ impl Shot {
         shot
     }
 
-    /// The size in DIPs.
     pub fn size(&self) -> (f32, f32) {
         (
             self.width as f32 / self.scale,
@@ -56,19 +52,17 @@ impl Shot {
         )
     }
 
-    /// Everything but the edge, where Windows 11 draws its border and rounds the corners.
     pub fn inside(&self) -> Area {
-        const EDGE: f32 = 10.0;
+        const BORDER_AND_ROUND_CORNERS: f32 = 10.0;
         let (width, height) = self.size();
         Area {
-            left: EDGE,
-            top: EDGE,
-            right: width - EDGE,
-            bottom: height - EDGE,
+            left: BORDER_AND_ROUND_CORNERS,
+            top: BORDER_AND_ROUND_CORNERS,
+            right: width - BORDER_AND_ROUND_CORNERS,
+            bottom: height - BORDER_AND_ROUND_CORNERS,
         }
     }
 
-    /// The pixels of an area with their positions in DIPs.
     pub fn pixels(&self, area: &Area) -> impl Iterator<Item = (f32, f32, Color)> {
         let across = self.steps(area.left, area.right, self.width);
         let down = self.steps(area.top, area.bottom, self.height);
@@ -89,7 +83,6 @@ impl Shot {
         self.pixels(area).filter(|pixel| pixel.2 == color).count()
     }
 
-    /// 32 bits for each pixel, because that format needs no padding.
     fn save(&self, path: &Path) {
         let (header, data) = (54u32, 4 * self.pixels.len() as u32);
         let mut file = Vec::from(b"BM");

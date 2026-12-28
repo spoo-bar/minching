@@ -11,18 +11,15 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use windows::Win32::Foundation::HWND;
 
-/// Where the notes are.
 #[derive(Clone)]
 pub struct Folder {
     pub path: PathBuf,
-    /// For people.
     pub name: String,
 }
 
 pub(super) struct Note {
     pub(super) path: PathBuf,
     pub(super) folder: Folder,
-    /// There is a file, or text that will become one within the second.
     pub(super) exists: bool,
     pub(super) notice: Option<String>,
 }
@@ -37,7 +34,6 @@ impl Note {
         }
     }
 
-    /// A file from somewhere else, which was opened by its path.
     pub(super) fn is_outside(&self) -> bool {
         self.path.parent() != Some(&self.folder.path)
     }
@@ -47,10 +43,10 @@ impl Note {
             path: note.path.clone(),
             folder,
             exists: note.version.is_some(),
-            notice: note.skipped.as_deref().map(|skipped| {
+            notice: note.unreadable.as_deref().map(|unreadable| {
                 format!(
                     "{} is not readable text, so this is {}.",
-                    file_name(skipped),
+                    file_name(unreadable),
                     file_name(&note.path)
                 )
             }),
@@ -82,8 +78,6 @@ pub(super) fn start_saver(
 }
 
 impl App {
-    /// Shows another note instead. Its text comes from the file, so there is nothing to save.
-    /// Returns what was selected in it when it was open before.
     pub fn open_note(&mut self, note: &OpenNote, folder: Folder) -> Option<Selection> {
         let shown = self.text().clone();
         if let Some(search) = self.search.take() {
@@ -122,7 +116,6 @@ impl App {
             && !self.note.is_outside()
             && let Some(library) = &mut self.library
         {
-            // A note that was only just created must not be created again.
             *library = library.with_note(&note.path, note.text.clone());
         }
         self.update_pin();
@@ -130,18 +123,15 @@ impl App {
         selection
     }
 
-    /// Where the open note is, if it has a file.
     pub fn note_path(&self) -> Option<PathBuf> {
         self.note.exists.then(|| self.note.path.clone())
     }
 
-    /// The file name of the note, once there is a file, if it is in the notes folder.
     pub fn note_name(&self) -> Option<String> {
         let name = self.note.path.file_name()?.to_str()?;
         (self.note.exists && !self.note.is_outside()).then(|| name.to_owned())
     }
 
-    /// Forgets a note that was deleted, after another one was opened.
     pub fn forget(&mut self, path: &Path) {
         self.earlier.remove(path);
         self.trail.retain(|earlier| earlier != path);
@@ -152,12 +142,10 @@ impl App {
         self.note.path.parent() == Some(folder)
     }
 
-    /// Whether this is the open note, with or without a file.
     pub fn is_open(&self, path: &Path) -> bool {
         self.note.path == path
     }
 
-    /// The title of the note that Alt+Left leads to.
     pub fn previous_title(&self) -> Option<String> {
         let path = self.trail.last()?;
         let known = self.library.as_ref().and_then(|library| library.at(path));
@@ -167,17 +155,14 @@ impl App {
         })
     }
 
-    /// Lets Alt+Left lead to this note.
     pub fn add_previous(&mut self, path: PathBuf) {
         self.trail.push(path);
     }
 
-    /// Takes the last note off the trail that Alt+Left follows.
     pub fn take_previous(&mut self) -> Option<PathBuf> {
         self.trail.pop()
     }
 
-    /// Saves anything outstanding now.
     pub fn flush(&self) -> std::io::Result<()> {
         self.saver.flush()
     }
@@ -187,7 +172,6 @@ impl App {
         self.redraw();
     }
 
-    /// Watches the folder for changes by other programs, from as soon as there is one.
     pub fn keep_watch(&mut self) {
         if self.is_quick || self.watch.as_ref().is_some_and(FolderWatch::is_running) {
             return;
@@ -199,7 +183,6 @@ impl App {
             });
     }
 
-    /// Checks whether another program changed the note.
     pub fn look(&self) {
         self.saver.look();
     }
@@ -211,7 +194,6 @@ impl App {
         }
     }
 
-    /// Once the caret has left the line that was edited, the note's title can name the file.
     pub fn finish_edit(&mut self) {
         let Some(edited) = self.edited_line else {
             return;

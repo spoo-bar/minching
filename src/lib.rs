@@ -1,5 +1,4 @@
 //! Minchu, a notes app for Windows.
-//!
 //! The modules here know nothing of Windows, so their tests run anywhere. What is on the screen and
 //! everything else that needs Windows is in `win`.
 

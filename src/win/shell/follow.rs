@@ -28,8 +28,6 @@ enum Arrival {
 }
 
 impl Shell {
-    /// Shows a note that was asked for outside this window. While this window is on the screen it
-    /// keeps its own note, and the other one gets a new window.
     pub(super) fn open_beside(&self, choice: Choice) {
         let dir = self.places.borrow().notes_dir();
         let today = system::local_date(SystemTime::now());
@@ -61,13 +59,11 @@ impl Shell {
         }
     }
 
-    /// Says in this window why another one did not open.
     pub fn report_not_opened(&self, reason: &str) {
         self.come_forward();
         self.with(|app| app.set_notice(format!("Not opened: {reason}")));
     }
 
-    /// Shows the window of this note instead, if it is not this one. `false` without one.
     fn switch_to(&self, path: &Path) -> bool {
         let shell = self.windows.showing(path);
         let Some(shell) = shell.filter(|shell| shell.hwnd != self.hwnd) else {
@@ -84,7 +80,6 @@ impl Shell {
         if self.follow_without_opening(&choice) {
             return;
         }
-        // The note stays open if it cannot be saved, and the footer then says why.
         let saved = self.with(|app| app.flush().is_ok());
         self.take_file_events();
         if saved != Some(true) {
@@ -132,7 +127,6 @@ impl Shell {
             Choice::TakeOver(path) => (store::open_path(&path), Arrival::End),
             Choice::Create(title) => (store::create(&dir, &title), Arrival::End),
             Choice::CreateTagged(tag) => (store::create_tagged(&dir, &tag), Arrival::End),
-            // The caret goes to the end, where the day goes on.
             Choice::Today => {
                 let today = system::local_date(SystemTime::now());
                 let title = system::day_title(today);
@@ -159,13 +153,11 @@ impl Shell {
             self.close();
             return None;
         }
-        let opened = store::open_last_note(dir, None).map(|note| {
-            // Another window has that one, so this one gets an empty note.
-            match self.windows.showing(&note.path) {
+        let opened =
+            store::open_last_note(dir, None).map(|note| match self.windows.showing(&note.path) {
                 Some(_) => store::quick_note(dir),
                 None => note,
-            }
-        });
+            });
         Some(Next {
             opened,
             arrival: Arrival::Start,
@@ -176,7 +168,6 @@ impl Shell {
     /// The last note on the trail that can still be opened. `None` without one, or if another
     /// window shows it.
     fn reopen_previous(&self) -> Option<OpenNote> {
-        // Another program may have moved or deleted some of them.
         let mut previous = std::iter::from_fn(|| self.with(App::take_previous).flatten());
         let note = previous.find_map(|path| store::open_path(&path).ok())?;
         (!self.switch_to(&note.path)).then_some(note)
@@ -184,7 +175,6 @@ impl Shell {
 
     /// Shows the next note in the place of the one at `left`.
     fn show_next(&self, next: Next, left: Option<PathBuf>) {
-        // Another window may have chosen another folder.
         let folder = self.places.borrow().folder();
         self.with(|app| {
             let note = match next.opened {
@@ -236,8 +226,6 @@ impl Shell {
 
     pub(super) fn take_file_events(&self) {
         while let Some(Some(event)) = self.with(|app| app.next_file_event()) {
-            // A new text would pull the old one out from under an unfinished word. Ending the
-            // word can count as typing, and then the window keeps its text.
             if let (FileEvent::Changed(_), Some(input)) = (&event, self.text_input()) {
                 input.end_composition();
             }
@@ -246,7 +234,6 @@ impl Shell {
         self.remember_note();
     }
 
-    /// The next launch opens the same note.
     fn remember_note(&self) {
         if !self.is_main {
             return;

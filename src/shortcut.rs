@@ -3,20 +3,16 @@
 use std::fmt;
 use std::str::FromStr;
 
-/// Keys that work in any app, such as Ctrl+Alt+N.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shortcut {
     pub ctrl: bool,
     pub alt: bool,
     pub shift: bool,
     pub win: bool,
-    /// An upper-case letter or a digit, which is also its virtual key code.
     pub key: char,
 }
 
 impl Shortcut {
-    /// The shortcuts to choose from. Ctrl+Alt is the same as AltGr and types characters on some
-    /// keyboards, so there are others. The first one is the default.
     pub const CHOICES: [Self; 4] = [
         Self {
             ctrl: true,
@@ -50,7 +46,6 @@ impl Shortcut {
         key: 'N',
     };
 
-    /// For people, like the other keys in the app: Ctrl Alt N.
     pub fn label(self) -> String {
         self.to_string().replace('+', " ")
     }
@@ -105,7 +100,6 @@ impl FromStr for Shortcut {
             }
             _ => return Err(ParseShortcutError),
         }
-        // Shift with a letter only types it.
         let is_safe = shortcut.ctrl || shortcut.alt || shortcut.win;
         is_safe.then_some(shortcut).ok_or(ParseShortcutError)
     }

@@ -8,7 +8,6 @@ use windows_canvas::Rect;
 use windows_text::TextFormat;
 
 impl App {
-    /// Finds ways to complete a hashtag or link that ends at the caret and at the end of its line.
     pub(super) fn suggest(&mut self) {
         self.suggestions.clear();
         let Selection { anchor, head } = self.selection();
@@ -30,7 +29,6 @@ impl App {
             && tag.end == text.len()
         {
             let typed = &text[tag.start + 1..];
-            // Without the half of a word that is being typed, which may be saved already.
             let mut note = self.text().clone();
             note.remove(head - typed.chars().count()..head);
             let library = self.note.added_to(library, note.into());
@@ -38,7 +36,6 @@ impl App {
         }
     }
 
-    /// The missing part of the first suggestion, and where it goes.
     pub fn suggested_text(&mut self) -> Option<(String, Rect, TextFormat)> {
         let rest = self.suggestions.front()?.rest.clone();
         let caret = self.caret();
@@ -46,13 +43,11 @@ impl App {
         Some((rest, area, format))
     }
 
-    /// While something is suggested, the name of the next suggestion if there is one.
     pub fn next_suggestion(&self) -> Option<Option<&str>> {
         self.suggestions.front()?;
         Some(self.suggestions.get(1).map(|next| next.name.as_str()))
     }
 
-    /// Inserts the suggestion on the screen. `false` if there is none.
     pub fn accept_suggestion(&mut self) -> bool {
         let Some(suggestion) = self.suggestions.pop_front() else {
             return false;

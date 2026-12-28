@@ -13,14 +13,11 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 impl Shell {
-    /// Sets up the tray and the keys for a quick note, once the main window needs nothing more.
     pub fn start_background(self: &Rc<Self>, quick: Option<&Rc<Self>>) {
         if let Some(quick) = quick {
             self.other.replace(Rc::downgrade(quick));
             quick.other.replace(Rc::downgrade(self));
             quick.finish_start();
-            // Drawing for the first time takes longest, so that is done before the keys are
-            // pressed.
             quick.place_quick_note(HWND::default());
             let _ = quick.render();
         }
@@ -34,7 +31,6 @@ impl Shell {
                 settings.start_with_windows.get_or_insert(true);
             });
             if places.settings.start_with_windows == Some(true) {
-                // Again at every start, because the exe may have moved.
                 let _ = system::start_with_windows(true);
             }
         }
@@ -45,13 +41,11 @@ impl Shell {
             trace.line(format_args!("ready"));
         }
         self.has_background.set(true);
-        // In the tray, nothing needs the other notes before the window opens.
         if self.is_ready.get() {
             self.with(App::read_library);
         }
     }
 
-    /// Opens a quick note with these keys from now on.
     fn use_keys(&self, keys: Option<Shortcut>) {
         const ID: i32 = 1;
         let _ = unsafe { UnregisterHotKey(Some(self.hwnd), ID) };
@@ -107,7 +101,6 @@ impl Shell {
         }
     }
 
-    /// Says once that closing the window does not quit.
     pub(super) fn tell_about_tray(&self) {
         let mut places = self.places.borrow_mut();
         if places.settings.knows_tray || places.is_portable {

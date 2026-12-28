@@ -14,9 +14,25 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const NOTES_DIR: &str = "MINCHU_CRASH_NOTES_DIR";
 const FIRST_VERSION: &str = "MINCHU_CRASH_FIRST_VERSION";
 
-/// When to kill, in milliseconds after typing began: at a random moment in each range. Most fall
-/// just after the first save starts, where a torn file would come from.
-const KILLS: [(Range<u64>, usize); 3] = [(0..300, 2), (300..330, 16), (330..1300, 4)];
+struct Kills {
+    after_ms: Range<u64>,
+    count: usize,
+}
+
+const KILLS: [Kills; 3] = [
+    Kills {
+        after_ms: 0..300,
+        count: 2,
+    },
+    Kills {
+        after_ms: 300..330,
+        count: 16,
+    },
+    Kills {
+        after_ms: 330..1300,
+        count: 4,
+    },
+];
 const MOST_LOST: Duration = Duration::from_secs(1);
 
 struct Typed {
@@ -39,7 +55,9 @@ fn a_crash_loses_at_most_a_second_and_never_tears_the_note() {
         type_until_killed(Path::new(&dir));
     }
     let dir = tempfile::tempdir().unwrap();
-    let kills = KILLS.iter().flat_map(|(range, count)| vec![range; *count]);
+    let kills = KILLS
+        .iter()
+        .flat_map(|kills| vec![&kills.after_ms; kills.count]);
     let mut next_version = 1;
     for (round, range) in kills.enumerate() {
         let random = RandomState::new().hash_one(round);
@@ -47,7 +65,10 @@ fn a_crash_loses_at_most_a_second_and_never_tears_the_note() {
         let typed = type_and_kill(dir.path(), next_version, kill_after);
 
         let note = store::open_note(dir.path()).unwrap();
-        assert_eq!(note.skipped, None, "round {round} left an unreadable note");
+        assert_eq!(
+            note.unreadable, None,
+            "round {round} left an unreadable note"
+        );
         let saved = version_of(&note.text).unwrap_or_else(|| {
             panic!(
                 "round {round}, killed after {kill_after:?}: {} bytes are not one whole version",
@@ -107,7 +128,6 @@ fn type_until_killed(dir: &Path) -> ! {
     });
     let body = Rope::from_str(&body());
     let mut stdout = std::io::stdout();
-    // The test runner has already begun this line.
     println!();
     for version in first.. {
         let mut text = body.clone();
@@ -129,12 +149,10 @@ fn parse(line: &str) -> Option<Typed> {
     })
 }
 
-/// About 8 MB, so that a kill has a fair chance to land in the middle of a write.
 fn body() -> String {
     "Ein Satz, der einen Notizzettel füllt.\n".repeat(200_000)
 }
 
-/// Each version starts and ends with its number. `None` for anything else, 0 for no note yet.
 fn version_of(text: &str) -> Option<u64> {
     if text.is_empty() {
         return Some(0);

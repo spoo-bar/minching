@@ -18,7 +18,6 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub(super) const WM_COLORS: u32 = WM_APP + 1;
 
-/// The Enter key or the space bar on the tray icon.
 const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
 
 pub(super) fn is_down(key: VIRTUAL_KEY) -> bool {
@@ -82,7 +81,6 @@ fn key_command(key: WPARAM) -> Option<Command> {
 }
 
 impl Shell {
-    /// The window procedure. `None` leaves the message to Windows.
     pub fn on_message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
         let hwnd = self.hwnd;
         match message {
@@ -105,7 +103,6 @@ impl Shell {
                 self.queue(key_command(wparam)?);
             }
             WM_CHAR => self.on_char(wparam.0 as u16),
-            // Alt with another key. Ctrl with Alt is AltGr, which types characters.
             WM_SYSKEYDOWN if !is_down(VK_CONTROL) => {
                 self.queue(alt_key_command(wparam)?);
             }
@@ -171,7 +168,6 @@ impl Shell {
             WM_HOTKEY => self.queue(Command::QuickNote),
             WM_TRAY => match lparam.0 as u32 & 0xFFFF {
                 WM_CONTEXTMENU => self.queue(Command::TrayMenu),
-                // By mouse, or by key.
                 NIN_SELECT | NIN_KEYSELECT => self.queue(Command::ComeForward),
                 _ => {}
             },
@@ -179,7 +175,6 @@ impl Shell {
 
             WM_CLOSE => self.queue(Command::Close),
             WM_QUERYENDSESSION => {
-                // Windows then shows this app as the one that prevents the shutdown.
                 let saved = self.with(|app| app.flush().is_ok());
                 return Some(isize::from(saved != Some(false)));
             }
@@ -259,7 +254,6 @@ impl Shell {
     }
 
     fn on_char(&self, unit: u16) {
-        // A character outside the basic plane arrives as two messages.
         let high = self.high_surrogate.take();
         if (0xD800..0xDC00).contains(&unit) {
             self.high_surrogate.set(Some(unit));

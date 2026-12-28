@@ -6,9 +6,7 @@ use windows::Win32::Foundation::E_FAIL;
 use windows::core::Result;
 use windows_canvas::GpuDevice;
 
-/// The graphics device, made again after it was lost.
 pub struct Graphics {
-    /// The first one, which another thread makes while the window is set up.
     first: Cell<Option<JoinHandle<Handover>>>,
     device: RefCell<Option<GpuDevice>>,
 }

@@ -51,7 +51,6 @@ pub enum Control {
     Maximize,
     Close,
     FolderLink,
-    /// A row of the search, by its index.
     Row(usize),
 }
 
@@ -90,7 +89,6 @@ pub enum Action {
     DragTo(Vector2),
 }
 
-/// One change of the text, kept with both texts so that offsets in either can be converted.
 pub struct TextEdit {
     pub before: Rope,
     pub after: Rope,
@@ -107,11 +105,8 @@ pub struct Events {
 pub struct App {
     hwnd: HWND,
     pub is_quick: bool,
-    /// The text that is edited now: the note, or the query while `search` holds the note.
     doc: Document,
-    /// The notes that were open before, so that undo works until the app closes.
     earlier: HashMap<PathBuf, Document>,
-    /// The notes to go back to, the last one first.
     trail: Vec<PathBuf>,
     upstream: bool,
     goal_x: Option<f32>,
@@ -134,12 +129,9 @@ pub struct App {
     file_events: Receiver<FileEvent>,
     watch: Option<FolderWatch>,
     words: Option<usize>,
-    /// The line of the latest edit, until the caret leaves it.
     edited_line: Option<usize>,
-    /// Ways to complete the hashtag or link that is being typed, the one on the screen first.
     suggestions: VecDeque<Suggestion>,
     spelling: Spelling,
-    /// The caret after the latest edit. While it stays there, the word may not be finished.
     typed_at: Option<usize>,
     search: Option<Search>,
     library: Option<Library>,
@@ -148,7 +140,6 @@ pub struct App {
 }
 
 impl App {
-    /// With `is_quick` for the small window of a quick note.
     pub fn new(
         hwnd: HWND,
         is_quick: bool,
@@ -226,7 +217,6 @@ impl App {
     }
 
     pub fn offers_folder(&self) -> bool {
-        // A daily note starts with its title, and does not offer this.
         !self.note.exists
             && !self.is_quick
             && self.search.is_none()
@@ -234,7 +224,6 @@ impl App {
             && self.notice().is_none()
     }
 
-    /// The folder to mention while no note exists yet.
     pub fn new_note_folder(&self) -> Option<&str> {
         (!self.note.exists && !self.is_quick).then_some(&self.note.folder.name)
     }
@@ -408,7 +397,6 @@ impl App {
         self.redraw();
     }
 
-    /// Reports that the window shows another text than `before`.
     fn text_replaced(&mut self, before: Rope) {
         let after = self.text().clone();
         let change = Change::of_everything(&before, &after);
@@ -439,7 +427,6 @@ impl Postbox {
     }
 }
 
-/// A line without its line break.
 fn line_text(text: &Rope, line: usize) -> String {
     let mut text = String::from(text.line(line));
     if text.ends_with('\n') {

@@ -10,9 +10,7 @@ use windows::Win32::Globalization::{
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::core::{HSTRING, PCWSTR, h};
 
-/// The day on the user's calendar.
 pub fn local_date(time: SystemTime) -> Date {
-    // Windows counts in steps of 100 ns from 1601.
     const UNIX_EPOCH_IN_TICKS: u64 = 116_444_736_000_000_000;
     let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
     let ticks = (since.as_nanos() / 100) as u64 + UNIX_EPOCH_IN_TICKS;
@@ -34,7 +32,6 @@ pub fn local_date(time: SystemTime) -> Date {
     }
 }
 
-/// Such as Monday, 21 December, in the language of Windows.
 pub fn day_title(day: Date) -> String {
     let day = SYSTEMTIME {
         wYear: day.year as u16,
@@ -42,8 +39,8 @@ pub fn day_title(day: Date) -> String {
         wDay: day.day.into(),
         ..Default::default()
     };
-    // As long as Windows allows a language's name to be.
-    let mut language = [0; 85];
+    const LOCALE_NAME_MAX_LENGTH: usize = 85;
+    let mut language = [0; LOCALE_NAME_MAX_LENGTH];
     let language = unsafe {
         LCIDToLocaleName(GetUserDefaultUILanguage().into(), Some(&mut language), 0);
         PCWSTR(language.as_ptr())
@@ -58,7 +55,6 @@ pub fn day_title(day: Date) -> String {
             unsafe { GetDateFormatEx(language, none, Some(&day), pattern, Some(&mut text), None) };
         string(&text, length)
     };
-    // Such as d MMMM or MMMM d.
     let mut pattern = [0; 80];
     let length = unsafe { GetLocaleInfoEx(language, LOCALE_SMONTHDAY, Some(&mut pattern)) };
     let pattern = match string(&pattern, length) {

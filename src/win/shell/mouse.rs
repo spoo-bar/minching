@@ -24,8 +24,6 @@ pub(super) struct Click {
 }
 
 impl Shell {
-    /// Asks for one message when the mouse leaves an area: the client area, or with
-    /// `TME_NONCLIENT` the frame.
     pub(super) fn track_leave(&self, area: TRACKMOUSEEVENT_FLAGS) {
         if self.tracked.replace(Some(area)) == Some(area) {
             return;
@@ -40,7 +38,6 @@ impl Shell {
     }
 
     pub(super) fn on_leave(&self, area: TRACKMOUSEEVENT_FLAGS) {
-        // The mouse may already be in the other area, and then that one decides.
         if self.tracked.get() == Some(area) {
             self.tracked.set(None);
             self.with(|app| app.hover(None));
@@ -101,7 +98,6 @@ impl Shell {
         self.queue(Command::Act(Action::Press { at, clicks, extend }));
     }
 
-    /// 2 for a double click and 3 for a triple click.
     fn count_click(&self, at: POINT) -> u32 {
         let time = unsafe { GetMessageTime() };
         let continues = |last: &Click| unsafe {
@@ -137,8 +133,7 @@ impl Shell {
     }
 
     pub(super) fn on_wheel(&self, wparam: WPARAM) {
-        // Precise touchpads send fractions of the 120 units of one notch.
-        let notches = f32::from((wparam.0 >> 16) as i16) / 120.0;
+        let notches = f32::from((wparam.0 >> 16) as i16) / WHEEL_DELTA as f32;
         let mut lines = 3u32;
         let _ = unsafe {
             SystemParametersInfoW(

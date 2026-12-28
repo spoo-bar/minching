@@ -9,8 +9,6 @@ pub enum Mode {
     Dark,
 }
 
-/// Windows' accent shades that suit one mode, starting with the one to prefer and getting
-/// stronger: AccentDark1 to 3 in light mode, AccentLight2 to 3 in dark mode.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccentShades(pub Vec<Rgb>);
 
@@ -19,22 +17,12 @@ pub struct Palette {
     pub page: Rgb,
     pub text: Rgb,
     pub hint: Rgb,
-    /// Behind selected text.
     pub selection: Rgb,
-    /// Behind the selected row of a list, and the button that the mouse is over.
     pub subtle: Rgb,
-    /// For the caret, ticked checkboxes and the mark of the selected row.
     pub accent: Rgb,
 }
 
 impl Palette {
-    /// The neutral colours are those of Fluent, the design language of Windows 11:
-    /// SolidBackgroundFillColorBase, TextFillColorPrimary and Secondary, and
-    /// SubtleFillColorSecondary. Fluent's are translucent. These are already mixed with the page,
-    /// so nothing has to be blended while drawing.
-    ///
-    /// The accent is the first shade with at least 3:1 contrast with the page, or the text colour
-    /// if every shade is too weak.
     pub fn new(mode: Mode, accent: &AccentShades) -> Self {
         let (page, text, hint, subtle, tint) = match mode {
             Mode::Light => (0xF3F3F3, 0x1A1A1A, 0x5C5C5C, 0xEAEAEA, 0.2),
@@ -72,7 +60,6 @@ fn luminance(Rgb(red, green, blue): Rgb) -> f64 {
     0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
 }
 
-/// `share` is how much of `over` there is in the result.
 fn mix(under: Rgb, over: Rgb, share: f32) -> Rgb {
     let channel = |under: u8, over: u8| {
         (f32::from(under) * (1.0 - share) + f32::from(over) * share).round() as u8

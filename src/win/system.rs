@@ -29,7 +29,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{GUID, PCWSTR, PWSTR, Result};
 
-/// The colours Windows is set to: dark when its background colour is dark.
 pub fn appearance(settings: &UISettings) -> Result<(Mode, AccentShades)> {
     let color = |kind| {
         settings
@@ -59,26 +58,28 @@ pub fn appearance(settings: &UISettings) -> Result<(Mode, AccentShades)> {
     Ok((mode, AccentShades(shades)))
 }
 
-/// Gives the window the icon of the exe, for the taskbar and Alt+Tab.
+const APP_ICON: usize = 1;
+
 pub fn set_window_icon(window: HWND) {
     unsafe {
         let Ok(module) = GetModuleHandleW(None) else {
             return;
         };
-        // 1 is the icon's number in build.rs. The test binaries have no icon.
-        if let Ok(icon) = LoadIconW(Some(module.into()), PCWSTR(std::ptr::without_provenance(1))) {
+        if let Ok(icon) = LoadIconW(
+            Some(module.into()),
+            PCWSTR(std::ptr::without_provenance(APP_ICON)),
+        ) {
             let big = WPARAM(ICON_BIG as usize);
             SendMessageW(window, WM_SETICON, Some(big), Some(LPARAM(icon.0 as isize)));
         }
     }
 }
 
-/// The icon of the exe at the size that the tray uses. The test binaries get a general one.
 pub fn small_icon() -> HICON {
     unsafe {
         let own = GetModuleHandleW(None).ok().and_then(|module| {
             let (width, height) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-            let name = PCWSTR(std::ptr::without_provenance(1));
+            let name = PCWSTR(std::ptr::without_provenance(APP_ICON));
             let shared = LR_SHARED;
             LoadImageW(Some(module.into()), name, IMAGE_ICON, width, height, shared).ok()
         });
@@ -100,7 +101,6 @@ pub fn known_folder(id: &GUID) -> Result<PathBuf> {
     unsafe { SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None) }.map(take_path)
 }
 
-/// Turns a path that the shell allocated into an owned one.
 fn take_path(path: PWSTR) -> PathBuf {
     unsafe {
         let owned = OsString::from_wide(path.as_wide()).into();

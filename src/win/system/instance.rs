@@ -15,9 +15,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GetPropW, HWND_BROADCAST, PostMessageW,
     RegisterWindowMessageW, SMTO_NORMAL, SendMessageTimeoutW, SetPropW, WM_COPYDATA,
 };
-use windows::core::{BOOL, HSTRING, w};
+use windows::core::{BOOL, HSTRING, PCWSTR, w};
 
-/// What Minchu is started for, by Windows or from the jump list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     File(PathBuf),
@@ -25,7 +24,6 @@ pub enum Request {
     QuickNote,
 }
 
-/// These mark a `Request` in `WM_COPYDATA`, which any program can send.
 const PATH_DATA: usize = 0x4D69_6E63;
 
 const TODAY_DATA: usize = PATH_DATA + 1;
@@ -47,10 +45,9 @@ pub fn received_request(lparam: LPARAM) -> Option<Request> {
     }
 }
 
-/// Exists while any Minchu runs, so that the uninstaller can wait for it to close.
-/// packaging/installer/minchu.iss names it too.
 pub fn mark_running() -> HANDLE {
-    unsafe { CreateMutexW(None, false, w!("Minchu.Running")) }.unwrap_or_default()
+    const MUTEX_THE_INSTALLER_CHECKS: PCWSTR = w!("Minchu.Running");
+    unsafe { CreateMutexW(None, false, MUTEX_THE_INSTALLER_CHECKS) }.unwrap_or_default()
 }
 
 pub struct SingleInstance {
@@ -65,13 +62,10 @@ impl SingleInstance {
         format!("Minchu.{:016x}", hasher.finish())
     }
 
-    /// Asks the process that uses this state folder to quit, if there is one.
     pub fn ask_to_quit(state_dir: &Path) {
         broadcast(quit_message(&Self::name(state_dir)));
     }
 
-    /// `None` when another process already uses this state folder. With `come_forward` its window
-    /// has then been asked to do so.
     pub fn claim(state_dir: &Path, come_forward: bool) -> Option<Self> {
         let name = HSTRING::from(Self::name(state_dir));
         unsafe {
@@ -84,8 +78,6 @@ impl SingleInstance {
             };
             if taken {
                 if come_forward {
-                    // This process was started by the user, so it may pass on the right to come
-                    // to the foreground.
                     let _ = AllowSetForegroundWindow(ASFW_ANY);
                     broadcast(instance.activate_message());
                 }
@@ -95,17 +87,14 @@ impl SingleInstance {
         }
     }
 
-    /// Separates the taskbar icon and jump list of this state folder from those of others.
     pub fn use_own_taskbar_icon(&self) {
         let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(&self.name) };
     }
 
-    /// Lets `hand_over` find the window of this process.
     pub fn mark(&self, window: HWND) {
         let _ = unsafe { SetPropW(window, &self.name, Some(HANDLE(window.0))) };
     }
 
-    /// Gives a request to the process that uses this state folder.
     pub fn hand_over(state_dir: &Path, request: &Request) {
         let name = HSTRING::from(Self::name(state_dir));
         let (kind, path) = match request {
@@ -119,10 +108,7 @@ impl SingleInstance {
             cbData: size_of_val(&path[..]) as u32,
             lpData: path.as_ptr().cast_mut().cast(),
         };
-        // This process was started by the user, so it may pass on the right to come to the
-        // foreground.
         let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
-        // That process may still be starting.
         for _ in 0..100 {
             if let Some(window) = marked_window(&name) {
                 let data = LPARAM(&raw const data as isize);
@@ -169,7 +155,6 @@ fn quit_message(name: &str) -> u32 {
     unsafe { RegisterWindowMessageW(&HSTRING::from(format!("{name}.Quit"))) }
 }
 
-/// Posts a message to every window. Only Minchu knows what it means.
 fn broadcast(message: u32) {
     let _ = unsafe { PostMessageW(Some(HWND_BROADCAST), message, WPARAM(0), LPARAM(0)) };
 }

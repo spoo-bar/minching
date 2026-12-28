@@ -1,15 +1,8 @@
-//! What each line of a note looks like, and a note's title, hashtags and links. Every range is in
-//! bytes.
-//!
-//! The look of a line depends on that line alone, except that nothing in a code block is Markdown.
-//! [`code_blocks`] finds those.
-
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Block {
     Text,
-    /// With its level, from 1 to 6.
     Heading(u8),
     Item,
     Task(Task),
@@ -17,17 +10,13 @@ pub enum Block {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Task {
-    /// Where the `-` is, or the `[` without one. A checkbox is drawn in place of everything from
-    /// here to the body.
     pub start: usize,
-    /// The character between the brackets.
     pub state: usize,
     pub done: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
-    /// A Markdown symbol, which is dimmed.
     Symbol,
     Bold,
 }
@@ -35,13 +24,9 @@ pub enum Style {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
     pub block: Block,
-    /// Where the text starts, after a heading's or list item's marker and one space.
     pub body: usize,
-    /// In order and apart from each other, all of them in the body.
     pub spans: Vec<(Range<usize>, Style)>,
-    /// The hashtags with their `#`, which can lie in bold text.
     pub tags: Vec<Range<usize>>,
-    /// The titles between `[[` and `]]`.
     pub links: Vec<Range<usize>>,
 }
 
@@ -58,8 +43,6 @@ impl Line {
     }
 }
 
-/// The line with spaces in place of everything that is not prose: symbols, code, hashtags, links,
-/// addresses, and names such as `main.rs` or `F12`. It has as many bytes as the line.
 pub fn prose(line: &str) -> String {
     let prose = blank_out(line, not_prose(line));
     let names = words(&prose)
@@ -87,7 +70,6 @@ fn not_prose(line: &str) -> Vec<Range<usize>> {
             '`' => after_code(line, at),
             '[' if line[at..].starts_with("[[") => after_link(line, at),
             '[' if after_link(line, at) > at + 1 => {
-                // The text of [a link](address) is prose.
                 let end = after_link(line, at);
                 let middle = line[at..end].find("](").map_or(at, |middle| at + middle);
                 hidden.push(middle..end);
@@ -122,7 +104,6 @@ fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
     })
 }
 
-/// Whether a dictionary cannot know this word, such as an address, a file or a number.
 fn is_name(word: &str) -> bool {
     let word = word.trim_matches(|char: char| !char.is_alphanumeric());
     let dot_inside = word.trim_end_matches('.').contains('.');
@@ -130,7 +111,6 @@ fn is_name(word: &str) -> bool {
     dot_inside || has_digit || word.contains("://") || word.contains(['@', '\\', '_'])
 }
 
-/// The first heading, without its symbols. Headings in code blocks do not count.
 pub fn title<L: AsRef<str>>(lines: impl IntoIterator<Item = L>) -> Option<String> {
     let mut code = CodeBlocks::default();
     lines.into_iter().find_map(|line| {
@@ -161,7 +141,6 @@ fn without_symbols(line: &str, parsed: &Line) -> String {
     text + &line[at..]
 }
 
-/// The first words of a note, for one without a heading.
 pub fn first_words<L: AsRef<str>>(lines: impl IntoIterator<Item = L>) -> Option<String> {
     const LONGEST: usize = 50;
     lines.into_iter().find_map(|line| {
@@ -180,7 +159,6 @@ pub fn first_words<L: AsRef<str>>(lines: impl IntoIterator<Item = L>) -> Option<
     })
 }
 
-/// The hashtags with their `#`, outside of code and links.
 pub fn tags(text: &str) -> Vec<Range<usize>> {
     lines_outside_code(text)
         .flat_map(|(start, line)| {
@@ -190,12 +168,10 @@ pub fn tags(text: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
-/// Hashtags match as a whole, ignoring capitals. This is the form that they are compared in.
 pub fn tag_id(name: &str) -> String {
     name.to_lowercase()
 }
 
-/// Whether `name` can follow a `#`.
 pub fn is_tag_name(name: &str) -> bool {
     !name.is_empty() && tag_length(name) == name.len()
 }
@@ -224,18 +200,15 @@ fn tags_in_line(line: &str, body: usize) -> impl Iterator<Item = Range<usize>> {
     })
 }
 
-/// In a word or an address such as example.com/#top, a `#` starts no hashtag.
 fn can_precede_tag(char: Option<char>) -> bool {
     char.is_none_or(|char| char.is_whitespace() || "(*_\"'\u{201c}\u{201e}\u{2018}".contains(char))
 }
 
-/// The length of the hashtag at the start of `text`, or 0. The first character is a letter.
 fn tag_length(text: &str) -> usize {
     if !text.starts_with(char::is_alphabetic) {
         return 0;
     }
     let belongs = |char: char| {
-        // Some programs write ü as u and a combining mark.
         let combines = ('\u{300}'..='\u{36f}').contains(&char);
         char.is_alphanumeric() || combines || char == '-' || char == '_'
     };
@@ -243,7 +216,6 @@ fn tag_length(text: &str) -> usize {
     text[..end].trim_end_matches(['-', '_']).len()
 }
 
-/// Skips `[[a link]]` and `[a link](address)`, or only the bracket if it is neither.
 fn after_link(line: &str, open: usize) -> usize {
     let rest = &line[open..];
     if rest.starts_with("[[") {
@@ -256,7 +228,6 @@ fn after_link(line: &str, open: usize) -> usize {
     address.unwrap_or(open + 1)
 }
 
-/// The code blocks between ``` or ~~~, as ranges of lines that include those two.
 pub fn code_blocks<L: AsRef<str>>(lines: impl IntoIterator<Item = L>) -> Vec<Range<usize>> {
     let mut code = CodeBlocks::default();
     let mut blocks: Vec<Range<usize>> = Vec::new();
@@ -272,23 +243,19 @@ pub fn code_blocks<L: AsRef<str>>(lines: impl IntoIterator<Item = L>) -> Vec<Ran
     blocks
 }
 
-/// Whether the line can start or end a code block.
 pub fn is_fence(line: &str) -> bool {
     let line = line.trim_start();
     line.starts_with("```") || line.starts_with("~~~")
 }
 
-/// Titles match as a whole, ignoring capitals.
 pub fn same_title(a: &str, b: &str) -> bool {
     title_id(a) == title_id(b)
 }
 
-/// The form in which titles are compared.
 pub fn title_id(title: &str) -> String {
     title.trim().to_lowercase()
 }
 
-/// The titles between `[[` and `]]`, outside of code.
 pub fn links(text: &str) -> Vec<Range<usize>> {
     lines_outside_code(text)
         .flat_map(|(start, line)| {
@@ -308,7 +275,6 @@ fn lines_outside_code(text: &str) -> impl Iterator<Item = (usize, &str)> {
     })
 }
 
-/// What was typed of a link that is still open at the end of `line`.
 pub fn open_link(line: &str) -> Option<&str> {
     let mut at = 0;
     while let Some(char) = char_at(line, at) {
@@ -342,7 +308,6 @@ fn links_in_line(line: &str) -> impl Iterator<Item = Range<usize>> {
                         return None;
                     };
                     let title = &line[start..start + length];
-                    // In [[a [[b]] only b is a title.
                     if title.contains('[') {
                         at += 1;
                         continue;
@@ -360,14 +325,12 @@ fn links_in_line(line: &str) -> impl Iterator<Item = Range<usize>> {
     })
 }
 
-/// Follows the code blocks between ``` or ~~~ from the first line of a note on.
 #[derive(Default)]
 struct CodeBlocks {
     open: Option<(char, usize)>,
 }
 
 impl CodeBlocks {
-    /// Whether the next line belongs to a code block. The lines around the code do too.
     fn contain(&mut self, line: &str) -> bool {
         let line = line.trim();
         let symbol = if line.starts_with('~') { '~' } else { '`' };
@@ -442,7 +405,6 @@ fn after_number(line: &str, start: usize) -> Option<usize> {
     ((1..=9).contains(&digits) && has_mark).then_some(end + 2)
 }
 
-/// Finds `**bold**` and `__bold__` outside of `code`.
 fn bold(line: &str, body: usize) -> Vec<(Range<usize>, Style)> {
     let mut spans = Vec::new();
     let mut at = body;
@@ -468,11 +430,9 @@ fn bold(line: &str, body: usize) -> Vec<(Range<usize>, Style)> {
     spans
 }
 
-/// Where the bold text that opens with `mark` at `open` closes again.
 fn closing(line: &str, open: usize, mark: &str) -> Option<usize> {
     let symbol = mark.chars().next()?;
     let start = open + mark.len();
-    // Names such as __init__ and snake__case are not bold inside a word.
     let in_word = |char: Option<char>| symbol == '_' && char.is_some_and(char::is_alphanumeric);
     if !line[open..].starts_with(mark)
         || line[start..].starts_with(char::is_whitespace)
@@ -490,7 +450,6 @@ fn closing(line: &str, open: usize, mark: &str) -> Option<usize> {
                 let closes = end - at >= mark.len()
                     && !line[..at].ends_with(char::is_whitespace)
                     && !in_word(char_at(line, end));
-                // The outer two of ***both*** belong to the bold text.
                 let close = end - mark.len();
                 if closes && close > start {
                     return Some(close);
@@ -518,7 +477,6 @@ fn run(line: &str, at: usize, symbol: char) -> usize {
     line[at..].len() - line[at..].trim_start_matches(symbol).len()
 }
 
-/// Skips `code`, or only the backticks if nothing closes them.
 fn after_code(line: &str, open: usize) -> usize {
     let ticks = run(line, open, '`');
     let start = open + ticks;
@@ -615,7 +573,6 @@ mod tests {
             let state = &line[task.state..=task.state];
             assert_eq!(state != " ", done);
         }
-        // While it is being typed it is still a list item.
         for line in ["- [ ]", "- [] a", "- [y] a", "- [ä] a", "- [ ]a"] {
             assert_eq!(block_and_body(line).0, Block::Item, "{line:?}");
         }

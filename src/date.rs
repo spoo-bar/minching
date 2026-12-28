@@ -3,7 +3,6 @@
 use std::ops::Range;
 use std::path::Path;
 
-/// A day on the calendar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Date {
     pub year: i32,
@@ -12,7 +11,6 @@ pub struct Date {
 }
 
 impl Date {
-    /// The day of a daily note, which is called like 2026-12-21.md.
     pub fn of_daily_note(path: &Path) -> Option<Self> {
         let stem = path.file_stem()?.to_str()?;
         let digits = |range: Range<usize>| -> Option<u16> {
@@ -28,7 +26,6 @@ impl Date {
         (date.file_stem() == stem && date.exists()).then_some(date)
     }
 
-    /// What a daily note's file is called, without .md.
     pub fn file_stem(self) -> String {
         let Self { year, month, day } = self;
         format!("{year:04}-{month:02}-{day:02}")
@@ -46,9 +43,7 @@ impl Date {
         (1..=days).contains(&self.day)
     }
 
-    /// Days since some fixed day, in the Gregorian calendar.
-    fn number(self) -> i32 {
-        // Counting years from March puts the leap day at the end.
+    fn day_count(self) -> i32 {
         let month = i32::from(self.month);
         let (year, month) = if month > 2 {
             (self.year, month - 3)
@@ -59,13 +54,12 @@ impl Date {
         year * 365 + leap_days + (month * 153 + 2) / 5 + i32::from(self.day)
     }
 
-    /// Today, Yesterday, 18 Dec, or 18 Dec 2025 in another year.
     pub fn label(self, today: Self) -> String {
         const MONTHS: [&str; 12] = [
             "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
         ];
         let month = MONTHS[usize::from(self.month.clamp(1, 12) - 1)];
-        match today.number() - self.number() {
+        match today.day_count() - self.day_count() {
             0 => "Today".into(),
             1 => "Yesterday".into(),
             _ if self.year == today.year => format!("{} {month}", self.day),

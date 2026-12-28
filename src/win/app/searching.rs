@@ -12,28 +12,19 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use windows_canvas::{Rect, Vector2};
 
-/// What a row of the search leads to.
 pub enum Choice {
-    /// The note that is open already.
     Stay,
     Open(PathBuf),
     Create(String),
-    /// Searches for this hashtag.
     Tag(String),
-    /// Creates a note with this hashtag in it.
     CreateTagged(String),
-    /// The open note goes to the Recycle Bin.
     Delete,
-    /// The note that was open before.
     Previous,
-    /// Today's daily note.
     Today,
-    /// What was the quick note, to go on writing at its end.
     TakeOver(PathBuf),
 }
 
 impl App {
-    /// Reads all notes of the folder in the background.
     pub fn read_library(&mut self) {
         if self.is_quick {
             return;
@@ -47,7 +38,6 @@ impl App {
         self.librarian = Some((librarian, libraries));
     }
 
-    /// The notes that changed last, as they are on the disk.
     pub fn recent_notes(&self) -> Option<Vec<RecentNote>> {
         let recent = self.library.as_ref()?.recent(jump::RECENT);
         let notes = recent.iter().map(|note| RecentNote {
@@ -58,7 +48,6 @@ impl App {
         Some(notes.collect())
     }
 
-    /// Takes over what the librarian has read. Returns how many notes there are.
     pub fn take_library(&mut self) -> Option<usize> {
         let (_, libraries) = self.librarian.as_ref()?;
         let library = libraries.try_iter().last()?;
@@ -72,7 +61,6 @@ impl App {
         self.search.is_some()
     }
 
-    /// Puts an empty query in the place of the note.
     pub fn open_search(&mut self) {
         if self.search.is_some() {
             return self.act(Action::SelectAll);
@@ -96,7 +84,6 @@ impl App {
         self.text_replaced(before);
     }
 
-    /// Goes back to the note, to the same place in it.
     pub fn close_search(&mut self) {
         let Some(search) = self.search.take() else {
             return;
@@ -124,7 +111,6 @@ impl App {
         self.redraw();
     }
 
-    /// Searches in what is known now, with the open note as it is in the window.
     pub(super) fn find_in_library(&mut self) {
         let query = String::from(self.doc.text());
         if let (Some(search), Some(library)) = (&mut self.search, &self.library) {
@@ -140,7 +126,6 @@ impl App {
         self.redraw();
     }
 
-    /// Searches for a hashtag.
     pub fn search_tag(&mut self, tag: &str) {
         if self.search.is_none() {
             self.open_search();
@@ -149,7 +134,6 @@ impl App {
         self.edit(|doc| Some(doc.replace(all, &format!("#{tag}"), EditKind::Discrete)));
     }
 
-    /// The query is a single line.
     pub(super) fn fitting(&self, text: String) -> String {
         if self.search.is_some() {
             text.replace('\n', " ")
@@ -158,7 +142,6 @@ impl App {
         }
     }
 
-    /// The visible rows of the search, and whether each is selected.
     pub fn rows(&mut self) -> Vec<(&Row, Rect, bool)> {
         let area = self.view.rows_area(&self.doc);
         let Some(search) = &self.search else {
@@ -180,7 +163,6 @@ impl App {
             .map(|(index, _)| index)
     }
 
-    /// What a row leads to, or the selected one without an index.
     pub fn choose(&self, row: Option<usize>) -> Option<Choice> {
         let search = self.search.as_ref()?;
         match search.row(row.unwrap_or(search.selected()))? {
@@ -192,7 +174,6 @@ impl App {
         }
     }
 
-    /// A new note with the query as its title, or the note that has this title already.
     pub fn choose_new(&self) -> Option<Choice> {
         let library = self.search.as_ref()?.library.as_ref()?;
         let query = String::from(self.doc.text());

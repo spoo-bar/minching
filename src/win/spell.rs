@@ -1,5 +1,3 @@
-//! Asks the spell checker of Windows about lines of the note, on a thread of its own.
-
 use super::app::Postbox;
 use super::system;
 use crate::{markdown, spelling};
@@ -20,15 +18,15 @@ use windows::core::{HSTRING, PWSTR, Result};
 
 pub const WM_SPELLING: u32 = WM_APP + 5;
 
-/// How many suggestions a menu has.
 const SUGGESTIONS: usize = 5;
-/// More lines than any screen shows. Every key makes a new one.
 const MOST_KNOWN: usize = 500;
 
 type Errors = Vec<Range<usize>>;
 
-/// The lines of a request with its generation.
-type Answer = (u32, Vec<(String, Errors)>);
+struct Answer {
+    generation: u32,
+    lines: Vec<(String, Errors)>,
+}
 
 enum Request {
     Check(u32, Vec<String>),
@@ -36,16 +34,12 @@ enum Request {
     Learn(String),
 }
 
-/// What is known about the lines on the screen.
 #[derive(Default)]
 pub struct Spelling {
     worker: Option<(Sender<Request>, Receiver<Answer>)>,
     known: HashMap<String, Errors>,
-    /// The lines of the latest request.
     asked: Vec<String>,
-    /// The line that was just edited, with the errors that it had before.
     edited: Option<(String, Errors)>,
-    /// Goes up when the dictionary changes, so that older answers do not count.
     generation: u32,
 }
 
@@ -60,7 +54,6 @@ impl Spelling {
         }
     }
 
-    /// An edit replaced `start..old_end` of a line with `start..new_end`.
     pub fn line_changed(
         &mut self,
         before: &str,
@@ -73,7 +66,6 @@ impl Spelling {
         self.edited = Some((after, errors));
     }
 
-    /// Asks about those of the `visible` lines that are not known yet.
     pub fn check(&mut self, window: Postbox, visible: &[String]) {
         if self.known.len() > MOST_KNOWN {
             self.known.retain(|line, _| visible.contains(line));
@@ -89,14 +81,13 @@ impl Spelling {
         let _ = requests.send(Request::Check(self.generation, lines));
     }
 
-    /// Takes over the answers. Returns whether there is something else to draw.
     pub fn take_answers(&mut self) -> bool {
         let Some((_, answers)) = &self.worker else {
             return false;
         };
         let answers: Vec<_> = answers.try_iter().collect();
         let mut changed = false;
-        for (generation, lines) in answers {
+        for Answer { generation, lines } in answers {
             if generation != self.generation {
                 continue;
             }
@@ -118,7 +109,6 @@ impl Spelling {
         suggestions.recv_timeout(PATIENCE).unwrap_or_default()
     }
 
-    /// Adds a word to the user's dictionary, which other apps use as well.
     pub fn learn(&mut self, word: &str) {
         if let Some((requests, _)) = &self.worker {
             let _ = requests.send(Request::Learn(word.into()));
@@ -142,7 +132,6 @@ fn start(window: Postbox) -> (Sender<Request>, Receiver<Answer>) {
             Vec::new()
         };
         while let Ok(request) = inbox.recv() {
-            // While someone types, only the newest lines matter.
             let Some((generation, lines)) = serve(&checkers, request, &inbox) else {
                 continue;
             };
@@ -150,7 +139,11 @@ fn start(window: Postbox) -> (Sender<Request>, Receiver<Answer>) {
                 let errors = check(&checkers, &line);
                 (line, errors)
             });
-            if outbox.send((generation, checked.collect())).is_err() {
+            let answer = Answer {
+                generation,
+                lines: checked.collect(),
+            };
+            if outbox.send(answer).is_err() {
                 return;
             }
             window.post(WM_SPELLING);
@@ -183,7 +176,6 @@ fn serve(
     latest
 }
 
-/// One for each of the languages that has a dictionary.
 fn checkers(languages: impl IntoIterator<Item = HSTRING>) -> Result<Vec<ISpellChecker>> {
     unsafe {
         let factory: ISpellCheckerFactory =
@@ -207,7 +199,6 @@ fn check(checkers: &[ISpellChecker], line: &str) -> Errors {
     let text = HSTRING::from(prose.as_str());
     let mut languages = Vec::new();
     for checker in checkers {
-        // A checker that fails must not decide that a word is wrong.
         let Ok(errors) = errors(checker, &text) else {
             return Vec::new();
         };
@@ -279,7 +270,6 @@ mod tests {
         );
         let line = "Heute war das Wetter sehr schön and I really enjoyed the wether, leidr.";
         assert_eq!(wrong(&both, line), ["wether", "leidr"]);
-        // English alone would underline the German words as well.
         assert!(wrong(&both[..1], line).contains(&"schön".to_owned()));
         assert!(suggest(&both, "wether").contains(&"weather".to_owned()));
     }

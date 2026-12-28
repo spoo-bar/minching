@@ -5,7 +5,6 @@ use crate::win::{frame, system};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 impl Shell {
-    /// Saves everything. `false` if that failed and the user wants to stay.
     fn save_all(&self, ask: bool) -> bool {
         self.end_composition();
         if let Some(Err(error)) = self.with(|app| app.flush())
@@ -21,7 +20,6 @@ impl Shell {
         true
     }
 
-    /// Closes the window. After the main one, Minchu goes on running in the tray.
     pub(super) fn close(&self) {
         if self.is_quick {
             return self.finish_quick_note(false);
@@ -33,11 +31,9 @@ impl Shell {
             return self.is_closed.set(true);
         }
         if self.tray.borrow().is_none() {
-            // Without an icon there would be no way to quit.
             return self.quit(true);
         }
         let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
-        // It takes memory, and drawing makes a new one.
         self.painter.replace(None);
         self.tell_about_tray();
     }

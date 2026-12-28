@@ -35,7 +35,6 @@ impl Shell {
         self.placing.set(false);
     }
 
-    /// Starts with an empty note, in the folder that is used now.
     fn start_quick_note(&self) {
         let places = self.places.borrow();
         let (note, folder) = (store::quick_note(&places.notes_dir()), places.folder());
@@ -43,7 +42,6 @@ impl Shell {
         self.with(|app| app.open_note(&note, folder));
     }
 
-    /// Saves the quick note and hides its window, or keeps that open if the note cannot be saved.
     pub(super) fn finish_quick_note(&self, open_full_size: bool) {
         self.end_composition();
         let saved = self.with(|app| app.flush().is_ok());

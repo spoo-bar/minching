@@ -14,7 +14,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{Error, HSTRING, Result, w};
 
-/// Asks for a folder. `None` when the dialog was cancelled.
 pub fn pick_folder(owner: HWND) -> Option<PathBuf> {
     unsafe {
         let dialog: IFileOpenDialog =
@@ -29,8 +28,6 @@ pub fn pick_folder(owner: HWND) -> Option<PathBuf> {
     }
 }
 
-/// Moves a file to the Recycle Bin. Where there is none, for example on a network drive, Windows
-/// asks before it deletes the file for good.
 pub fn recycle(owner: HWND, path: &Path) -> Result<()> {
     unsafe {
         let operation: IFileOperation =

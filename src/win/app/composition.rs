@@ -6,9 +6,6 @@ use crate::document::{EditKind, Selection};
 use std::ops::Range;
 
 impl App {
-    // Text services change the note through these. They know what they changed, so only the new
-    // layout is reported back to them.
-
     pub fn text_service_replace(&mut self, range: Range<usize>, text: &str) {
         self.open_group();
         let text = self.fitting(text.to_owned());

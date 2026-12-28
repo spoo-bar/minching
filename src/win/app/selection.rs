@@ -34,7 +34,6 @@ impl App {
         self.view.hit(&self.doc, point)
     }
 
-    /// The box around the visible part of `range`, and whether any of it is out of sight.
     pub fn visible_area(&mut self, range: Range<usize>) -> (Option<Rect>, bool) {
         let rects = if range.is_empty() {
             let caret = Caret {
@@ -88,7 +87,6 @@ impl App {
         self.show_caret();
     }
 
-    /// Selects this and scrolls to it, after going back to a note.
     pub fn go_back_to(&mut self, selection: Selection) {
         let head = Caret::new(selection.head);
         self.select(selection.anchor, head);
@@ -193,7 +191,6 @@ impl App {
         }
     }
 
-    /// Ticks the checkbox of `line`, or clears it. The caret and the scroll position stay.
     fn tick(&mut self, line: usize) {
         let before = self.doc.text().clone();
         let Some(change) = self.doc.tick(line) else {
@@ -204,7 +201,6 @@ impl App {
     }
 
     fn begin_drag(&mut self, clicks: u32, origin: Range<usize>, last: Vector2) {
-        // The button may already be up again when the click runs from the queue.
         if unsafe { GetCapture() } == self.hwnd {
             self.drag = Some(Drag {
                 clicks,
@@ -237,13 +233,11 @@ impl App {
         self.drag = None;
     }
 
-    /// Scrolls while a dragging mouse is above or below the text, and returns where it is. The
-    /// outermost pixels count as outside, because in a maximised window the mouse cannot go
-    /// further.
     pub fn drag_scroll(&mut self) -> Option<Vector2> {
+        const SCROLL_EDGE: f32 = 2.0;
         let at = self.drag.as_ref()?.last;
-        let bottom = (self.view.size().y - 2.0).max(2.0);
-        let overshoot = at.y - at.y.clamp(2.0, bottom);
+        let bottom = (self.view.size().y - SCROLL_EDGE).max(SCROLL_EDGE);
+        let overshoot = at.y - at.y.clamp(SCROLL_EDGE, bottom);
         if overshoot == 0.0 {
             return None;
         }

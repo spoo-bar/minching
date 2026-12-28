@@ -33,7 +33,6 @@ impl App {
         }
     }
 
-    /// Returns whether the mouse moved, given its position on the screen.
     pub fn mouse_moved(&mut self, to: POINT) -> bool {
         if to == self.mouse {
             return false;
@@ -49,7 +48,6 @@ impl App {
         true
     }
 
-    /// Notes what the mouse is over in the client area.
     pub fn point_at(&mut self, at: Vector2) {
         let on_link = self.on_folder_link(at);
         let row = self.row_at(at);
@@ -88,7 +86,6 @@ impl App {
         unsafe { SetCursor(cursor) };
     }
 
-    /// Whether a click at `at` does something else than place the caret.
     pub fn is_control(&mut self, at: Vector2) -> bool {
         self.on_folder_link(at) || self.row_at(at).is_some()
     }

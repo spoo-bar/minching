@@ -9,7 +9,6 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
-/// Lets Windows start Minchu without a window when the user signs in, or stops that.
 pub fn start_with_windows(start: bool) -> Result<()> {
     const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
     const NAME: PCWSTR = w!("Minchu");
@@ -32,8 +31,6 @@ pub fn start_with_windows(start: bool) -> Result<()> {
     }
 }
 
-/// Offers Minchu for Markdown files. Which app a double click opens is for the user to choose.
-/// The uninstaller in packaging/installer/minchu.iss removes all of this.
 pub fn register_markdown() -> Result<()> {
     let exe = std::env::current_exe()?.display().to_string();
     let command = format!("\"{exe}\" \"%1\"");
@@ -41,9 +38,9 @@ pub fn register_markdown() -> Result<()> {
     let open = format!("{class}\\shell\\open\\command");
     // Windows remembers the name of an exe that it has shown before, so the name is here as well.
     let names = format!("{class}\\Application");
-    if user_value(&open, "").as_deref() == Some(&*command)
-        && user_value(&names, "ApplicationName").is_some()
-    {
+    let is_registered = user_value(&open, "").as_deref() == Some(&*command)
+        && user_value(&names, "ApplicationName").is_some();
+    if is_registered {
         return Ok(());
     }
     let app = "Software\\Minchu\\Capabilities";
@@ -62,11 +59,11 @@ pub fn register_markdown() -> Result<()> {
         ),
         (&*types, ".md", "Minchu.md"),
         ("Software\\RegisteredApplications", "Minchu", app),
-        // Last, because it says that the rest is there.
-        (&*open, "", &*command),
     ] {
         set_user_value(key, name, value)?;
     }
+    let registered_marker = &open;
+    set_user_value(registered_marker, "", &command)?;
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
     Ok(())
 }
@@ -93,7 +90,6 @@ fn user_value(key: &str, name: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&text[..end]))
 }
 
-/// Whether the user wants misspelled words to be marked, from the typing settings of Windows.
 pub fn wants_spelling() -> bool {
     let mut value = 1u32;
     let mut size = size_of_val(&value) as u32;
