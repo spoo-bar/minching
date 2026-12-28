@@ -360,7 +360,7 @@ fn a_file_opens_in_a_window_of_its_own() {
     assert!(session.is_in_front());
     session.type_text("2");
     folders.expect_file("a.md", "2a", PATIENCE);
-    open_search(&session, "1b");
+    open_search(&session, "b");
     session.press(&[VK_RETURN]);
     session.wait_until_idle();
     assert!(!session.is_in_front());
