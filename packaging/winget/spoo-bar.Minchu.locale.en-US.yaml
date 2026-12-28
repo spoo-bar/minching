@@ -5,10 +5,10 @@ PackageLocale: en-US
 Publisher: spoo-bar
 PublisherUrl: https://github.com/spoo-bar
 PackageName: Minchu
-PackageUrl: https://github.com/spoo-bar/minching
+PackageUrl: https://github.com/spoo-bar/minchu
 License: GPL-3.0
-LicenseUrl: https://github.com/spoo-bar/minching/blob/main/LICENSE
-PrivacyUrl: https://github.com/spoo-bar/minching/blob/main/PRIVACY.md
+LicenseUrl: https://github.com/spoo-bar/minchu/blob/main/LICENSE
+PrivacyUrl: https://github.com/spoo-bar/minchu/blob/main/PRIVACY.md
 ShortDescription: A calm, fast Markdown notes app for Windows 11
 Tags:
   - markdown

@@ -47,7 +47,7 @@ Set-Content "$layout\AppxManifest.xml" $manifest -Encoding utf8
 & "$tools\makeappx.exe" pack /d $layout /p dist\Minchu.msix /o
 
 # winget and Chocolatey download the installer from the release of this version and check its hash.
-$url = "https://github.com/spoo-bar/minching/releases/download/v$version/Minchu-Setup.exe"
+$url = "https://github.com/spoo-bar/minchu/releases/download/v$version/Minchu-Setup.exe"
 $hash = (Get-FileHash dist\Minchu-Setup.exe -Algorithm SHA256).Hash
 
 function Expand-Template($source, $target) {

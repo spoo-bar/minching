@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.95"
 description = "A calm, fast Markdown notes app for Windows 11"
 license-file = "LICENSE"
-repository = "https://github.com/spoo-bar/minching"
+repository = "https://github.com/spoo-bar/minchu"
 default-run = "minchu"
 
 [dependencies]
