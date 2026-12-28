@@ -770,8 +770,9 @@ fn search_replaces_the_note_on_the_screen() {
     let page = page_color(&session);
     let (left, top) = column(shot.size().0);
     // The mark at the left edge of the selected row, which is the first one.
+    // Minching rounds the column's edge to a whole pixel.
     let mark = Area {
-        left,
+        left: left - 1.0,
         top: top + 38.0 + 26.0,
         right: left + 4.0,
         bottom: top + 38.0 + 26.0 + 48.0,
