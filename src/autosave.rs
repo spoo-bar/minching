@@ -160,10 +160,9 @@ struct NoteFile<R> {
 
 impl<R: Fn(FileEvent)> NoteFile<R> {
     fn save(&mut self, text: &Rope) -> io::Result<()> {
-        let result = match (self.version, self.path.parent()) {
-            (Some(known), _) => store::save(&self.path, text, self.format, known),
-            (None, Some(dir)) => store::save_new(dir, text, self.format),
-            (None, None) => Err(io::ErrorKind::InvalidInput.into()),
+        let result = match self.version {
+            Some(known) => store::save(&self.path, text, self.format, known),
+            None => store::save_new(&self.path, text, self.format),
         };
         match result {
             Ok(saved) => {

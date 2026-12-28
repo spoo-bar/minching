@@ -1,4 +1,4 @@
-use crate::library::Date;
+use crate::date::Date;
 use crate::theme::{AccentShades, Mode, Rgb};
 use std::ffi::OsString;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -10,6 +10,10 @@ use windows::UI::ViewManagement::{UIColorType, UISettings};
 use windows::Win32::Foundation::{
     E_ABORT, ERROR_ALREADY_EXISTS, FILETIME, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND,
     LPARAM, SYSTEMTIME, WPARAM,
+};
+use windows::Win32::Globalization::{
+    ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx, GetLocaleInfoEx, GetUserDefaultUILanguage,
+    LCIDToLocaleName, LOCALE_SMONTHDAY,
 };
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
@@ -35,7 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW, PostMessageW,
     RegisterWindowMessageW, SendMessageW, WM_SETICON,
 };
-use windows::core::{Error, GUID, HSTRING, PCWSTR, PWSTR, Result, w};
+use windows::core::{Error, GUID, HSTRING, PCWSTR, PWSTR, Result, h, w};
 
 /// The colours Windows is set to: dark when its background colour is dark.
 pub fn appearance(settings: &UISettings) -> Result<(Mode, AccentShades)> {
@@ -164,6 +168,41 @@ pub fn local_date(time: SystemTime) -> Date {
         month: local.wMonth as u8,
         day: local.wDay as u8,
     }
+}
+
+/// Such as Monday, 21 December, in the language of Windows.
+pub fn day_title(day: Date) -> String {
+    let day = SYSTEMTIME {
+        wYear: day.year as u16,
+        wMonth: day.month.into(),
+        wDay: day.day.into(),
+        ..Default::default()
+    };
+    // As long as Windows allows a language's name to be.
+    let mut language = [0; 85];
+    let language = unsafe {
+        LCIDToLocaleName(GetUserDefaultUILanguage().into(), Some(&mut language), 0);
+        PCWSTR(language.as_ptr())
+    };
+    // Windows returns lengths that include the null at the end, and 0 for an error.
+    let string =
+        |text: &[u16], length: i32| String::from_utf16_lossy(&text[..(length.max(1) - 1) as usize]);
+    let format = |pattern: &HSTRING| {
+        let mut text = [0; 80];
+        let none = ENUM_DATE_FORMATS_FLAGS(0);
+        let length =
+            unsafe { GetDateFormatEx(language, none, Some(&day), pattern, Some(&mut text), None) };
+        string(&text, length)
+    };
+    // Such as d MMMM or MMMM d.
+    let mut pattern = [0; 80];
+    let length = unsafe { GetLocaleInfoEx(language, LOCALE_SMONTHDAY, Some(&mut pattern)) };
+    let pattern = match string(&pattern, length) {
+        pattern if pattern.is_empty() => "d MMMM".into(),
+        pattern => pattern,
+    };
+    let (weekday, rest) = (format(h!("dddd")), format(&pattern.into()));
+    format!("{weekday}, {rest}")
 }
 
 /// Text in memory ends its lines with \n only.

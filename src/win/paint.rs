@@ -19,6 +19,10 @@ use windows_canvas::{
 use windows_text::{FontWeight, TextFormat, TextLayout};
 
 const PARAGRAPH_GAP: f32 = 14.0;
+/// Between a key and what it does, and between that and the next key.
+const AFTER_KEY: f32 = 7.0;
+const BETWEEN: f32 = 14.0;
+const GENERAL_KEYS: [(&str, &str); 2] = [("Ctrl K", "Find or create"), ("Ctrl D", "Today")];
 
 pub struct Painter {
     chain: SwapChain,
@@ -377,8 +381,6 @@ impl Canvas<'_> {
         opacity: f32,
         place: impl FnOnce(f32) -> Vector2,
     ) -> f32 {
-        const AFTER_KEY: f32 = 7.0;
-        const BETWEEN: f32 = 14.0;
         let parts = keys.iter().flat_map(|&(key, action)| {
             [
                 (key, palette.text, AFTER_KEY),
@@ -406,6 +408,36 @@ impl Canvas<'_> {
         at.x - BETWEEN
     }
 
+    /// Shows keys at the right end of the footer. Leaves out the last ones that do not fit after
+    /// `end`, where the left part ends.
+    fn keys_at_right(
+        &self,
+        keys: &[(&str, &str)],
+        format: &TextFormat,
+        app: &App,
+        opacity: f32,
+        end: f32,
+    ) {
+        let size = app.view().size();
+        let room = size.x - 28.0 - (end + 24.0);
+        let width = |keys: &[(&str, &str)]| -> f32 {
+            let texts = keys.iter().flat_map(|&(key, action)| [key, action]);
+            let widths = texts.map(|text| TextLayout::new(text, format, 1000.0, 20.0));
+            let texts: f32 = widths.map(|layout| layout.metrics().width).sum();
+            texts + keys.len() as f32 * (AFTER_KEY + BETWEEN) - BETWEEN
+        };
+        let fitting = (1..=keys.len())
+            .rev()
+            .find(|&count| width(&keys[..count]) <= room);
+        if let Some(count) = fitting {
+            let place = |width| Vector2 {
+                x: size.x - 28.0 - width,
+                y: size.y - 40.0,
+            };
+            self.keys(&keys[..count], format, app.palette, opacity, place);
+        }
+    }
+
     fn footer(&self, app: &mut App, opacity: f32) {
         let palette = app.palette;
         let offers_folder = app.offers_folder();
@@ -415,11 +447,8 @@ impl Canvas<'_> {
         if app.searching() && app.notice().is_none() {
             let keys = [("Enter", "Open"), ("Esc", "Back to your note")];
             let end = self.keys(&keys, &format, palette, 1.0, |_| Vector2 { x: 28.0, y });
-            let keys = [("#", "Browse hashtags")];
-            self.keys(&keys, &format, palette, 1.0, |width| Vector2 {
-                x: (size.x - 28.0 - width).max(end + 24.0),
-                y,
-            });
+            let keys = [("#", "Browse hashtags"), ("Ctrl D", "Today")];
+            self.keys_at_right(&keys, &format, app, 1.0, end);
             return;
         }
         if app.notice().is_none()
@@ -442,11 +471,7 @@ impl Canvas<'_> {
             };
             let keys = [("Ctrl Enter", action.as_str())];
             let end = self.keys(&keys, &format, palette, opacity, |_| Vector2 { x: 28.0, y });
-            let keys = [("Ctrl K", "Find or create")];
-            self.keys(&keys, &format, palette, opacity, |width| Vector2 {
-                x: (size.x - 28.0 - width).max(end + 24.0),
-                y,
-            });
+            self.keys_at_right(&GENERAL_KEYS, &format, app, opacity, end);
             return;
         }
         let (label, ink, opacity) = if let Some(notice) = app.notice() {
@@ -480,18 +505,15 @@ impl Canvas<'_> {
         };
         self.session.draw_text(&label, font, &room, ink);
         if opacity > 0.0 && app.notice().is_none() {
-            let mut least = rect.right + 24.0;
-            if let Some(title) = app.previous_title() {
-                let title = shorten(&title);
-                let keys = [("Alt Left", title.as_str())];
-                let place = |_| Vector2 { x: least, y };
-                least = 24.0 + self.keys(&keys, &format, palette, opacity, place);
+            let mut end = rect.right;
+            let day = app.earlier_day().map(|title| ("Alt Up", title));
+            let back = || app.previous_title().map(|title| ("Alt Left", title));
+            if let Some((key, title)) = day.or_else(back) {
+                let x = end + 24.0;
+                let keys = [(key, &*shorten(&title))];
+                end = self.keys(&keys, &format, palette, opacity, |_| Vector2 { x, y });
             }
-            let keys = [("Ctrl K", "Find or create")];
-            self.keys(&keys, &format, palette, opacity, |width| Vector2 {
-                x: (size.x - 28.0 - width).max(least),
-                y,
-            });
+            self.keys_at_right(&GENERAL_KEYS, &format, app, opacity, end);
         }
         if offers_folder {
             let y = app.view().snap(rect.bottom - 3.0);

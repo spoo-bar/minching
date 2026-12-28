@@ -285,6 +285,71 @@ fn a_link_leads_to_its_note_and_alt_left_back() {
 }
 
 #[test]
+fn a_day_gets_a_file_only_once_something_is_typed() {
+    let folders = folder_with(&[("Plan.md", "plan")]);
+    let session = Session::launch(&folders);
+    session.press(&[VK_CONTROL, VK_D]);
+    Shot::take(&session, "today");
+    session.press(&[VK_LEFT]);
+    session.close();
+    let names = || -> Vec<_> {
+        let files = fs::read_dir(folders.notes()).unwrap();
+        files
+            .map(|file| file.unwrap().file_name().into_string().unwrap())
+            .collect()
+    };
+    assert_eq!(names(), ["Plan.md"], "an untouched day left a file");
+
+    let session = Session::launch(&folders);
+    session.press(&[VK_CONTROL, VK_D]);
+    session.type_text("Jonas rang\n");
+    // Ctrl+D goes on with the same day.
+    open_search(&session, "plan");
+    session.press(&[VK_CONTROL, VK_D]);
+    session.type_text("twice");
+    session.close();
+    let names = names();
+    let day = names.iter().find(|name| *name != "Plan.md").unwrap();
+    let digits = day.bytes().filter(u8::is_ascii_digit).count();
+    assert!(day.len() == 13 && digits == 8, "today is called {day}");
+    let text = fs::read_to_string(folders.notes().join(day)).unwrap();
+    let (title, rest) = text.split_once('\n').unwrap();
+    // Such as # Monday, 28 December.
+    let (weekday, date) = title.split_once(", ").unwrap();
+    let has_day = date.contains(|char: char| char.is_ascii_digit());
+    let has_month = date.contains(char::is_alphabetic);
+    assert!(
+        weekday.starts_with("# ") && weekday.len() > 4 && has_day && has_month,
+        "the title is {title:?}"
+    );
+    assert_eq!(rest, "Jonas rang\ntwice");
+}
+
+#[test]
+fn alt_with_up_and_down_moves_between_days_that_have_a_note() {
+    let folders = folder_with(&[
+        ("2020-01-01.md", "# First"),
+        ("2020-01-05.md", "# Second"),
+        ("Plan.md", "plan"),
+    ]);
+    let session = Session::launch(&folders);
+    session.expect_line("library 3");
+    session.press(&[VK_MENU, VK_UP]);
+    session.type_text("1");
+    folders.expect_file("Plan.md", "plan1", PATIENCE);
+    session.press(&[VK_CONTROL, VK_D]);
+    session.press(&[VK_MENU, VK_UP]);
+    session.press(&[VK_MENU, VK_UP]);
+    session.press(&[VK_MENU, VK_UP]);
+    session.type_text("1");
+    folders.expect_file("2020-01-01.md", "1# First", PATIENCE);
+    session.press(&[VK_MENU, VK_DOWN]);
+    session.press(&[VK_MENU, VK_DOWN]);
+    session.type_text("2");
+    folders.expect_file("2020-01-05.md", "2# Second", PATIENCE);
+}
+
+#[test]
 fn tab_completes_hashtags_and_links() {
     let folders = folder_with(&[
         ("Flat.md", "# Flat meeting\n#baking"),

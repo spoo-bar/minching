@@ -1,3 +1,4 @@
+use crate::date::Date;
 use crate::markdown;
 use ropey::Rope;
 use std::ffi::OsString;
@@ -232,11 +233,14 @@ pub struct Saved {
     pub copies: Vec<PathBuf>,
 }
 
-/// Saves a new note in `dir` under the first free name. A file can turn up after the note was
-/// opened, for example when a USB drive is plugged in.
-pub fn save_new(dir: &Path, text: &Rope, format: FileFormat) -> io::Result<Saved> {
+/// Saves a new note at `path`, or under the first free name like it. A file can turn up after the
+/// note was opened, for example when a USB drive is plugged in.
+pub fn save_new(path: &Path, text: &Rope, format: FileFormat) -> io::Result<Saved> {
     let bytes = encode(text, format)?;
-    for path in names(dir) {
+    let (Some(dir), Some(stem)) = (path.parent(), path.file_stem()) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    for path in numbered(dir, &stem.to_string_lossy()) {
         if Draft::write(&path, |file| file.write_all(&bytes))?.keep_existing()? {
             return Ok(Saved {
                 path,
@@ -274,9 +278,28 @@ pub fn save(path: &Path, text: &Rope, format: FileFormat, mut known: Version) ->
     })
 }
 
+/// Opens the daily note of a day. Without one, a new note with this title opens, and there is no
+/// file until something is typed.
+pub fn open_day(dir: &Path, day: Date, title: &str) -> io::Result<OpenNote> {
+    let path = dir.join(format!("{}.md", day.file_stem()));
+    match open_path(&path) {
+        Err(error) if is_missing(&error) => Ok(OpenNote {
+            path,
+            text: format!("# {title}\n"),
+            format: FileFormat::default(),
+            version: None,
+            skipped: None,
+        }),
+        result => result,
+    }
+}
+
 /// Names the file after `title`, and returns its new path. A number tells it from other notes
-/// with that title.
+/// with that title. A daily note keeps its name, because that is its day.
 pub fn rename(path: &Path, title: &str) -> io::Result<PathBuf> {
+    if Date::of_daily_note(path).is_some() {
+        return Ok(path.to_owned());
+    }
     let (Some(dir), Some(stem)) = (path.parent(), stem_for(title)) else {
         return Ok(path.to_owned());
     };
@@ -626,7 +649,12 @@ mod tests {
         let root = tempdir().unwrap();
         let dir = root.path().join("Documents").join("Notes");
         let path = dir.join(NOTE_NAME);
-        let saved = save_new(&dir, &Rope::from_str("küche 仮名\n"), FileFormat::default()).unwrap();
+        let saved = save_new(
+            &path,
+            &Rope::from_str("küche 仮名\n"),
+            FileFormat::default(),
+        )
+        .unwrap();
         assert_eq!(saved.path, path);
         assert_eq!(fs::read(&path).unwrap(), "küche 仮名\n".as_bytes());
         assert_eq!(files(&dir), ["Note.md"]);
@@ -698,7 +726,14 @@ mod tests {
         fs::write(&not_a_folder, "a file").unwrap();
         let note = open_note(&not_a_folder).unwrap();
         assert_eq!(note.text, "");
-        assert!(save_new(&not_a_folder, &Rope::from_str("x"), note.format).is_err());
+        assert!(
+            save_new(
+                &not_a_folder.join(NOTE_NAME),
+                &Rope::from_str("x"),
+                note.format
+            )
+            .is_err()
+        );
         assert_eq!(fs::read_to_string(&not_a_folder).unwrap(), "a file");
     }
 
@@ -733,9 +768,13 @@ mod tests {
         fs::write(dir.path().join("Note.md"), "years of notes").unwrap();
         fs::create_dir(dir.path().join("Note 2.md")).unwrap();
 
-        let saved = save_new(dir.path(), &Rope::from_str("new"), FileFormat::default())
-            .unwrap()
-            .path;
+        let saved = save_new(
+            &dir.path().join(NOTE_NAME),
+            &Rope::from_str("new"),
+            FileFormat::default(),
+        )
+        .unwrap()
+        .path;
         assert_eq!(saved, dir.path().join("Note 3.md"));
         assert_eq!(fs::read_to_string(&saved).unwrap(), "new");
         let old = open_note(dir.path()).unwrap();
@@ -791,6 +830,25 @@ mod tests {
         assert_eq!(name("Plan", &path), path);
         assert_eq!(name("...", &path), path);
         assert_eq!(read(&dir.path().join("Plan.md")), "another");
+    }
+
+    #[test]
+    fn a_daily_note_has_a_file_once_it_is_saved_and_keeps_its_name() {
+        let dir = tempdir().unwrap();
+        let day = Date {
+            year: 2026,
+            month: 12,
+            day: 21,
+        };
+        let note = open_day(dir.path(), day, "Monday").unwrap();
+        assert_eq!((note.text.as_str(), note.version), ("# Monday\n", None));
+        assert!(files(dir.path()).is_empty());
+        let text = Rope::from_str("# Monday\ntext");
+        let saved = save_new(&note.path, &text, note.format).unwrap();
+        assert_eq!(rename(&saved.path, "Monday").unwrap(), saved.path);
+        assert_eq!(files(dir.path()), ["2026-12-21.md"]);
+        let again = open_day(dir.path(), day, "Montag").unwrap();
+        assert_eq!(again.text, "# Monday\ntext");
     }
 
     #[test]

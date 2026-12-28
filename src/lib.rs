@@ -1,5 +1,6 @@
 pub mod autosave;
 pub mod chrome;
+pub mod date;
 pub mod document;
 pub mod library;
 pub mod markdown;

@@ -1,6 +1,7 @@
 //! All notes of the folder in memory, for search. A background thread reads them after the first
 //! frame, and later only those that changed.
 
+use crate::date::Date;
 use crate::{markdown, store};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -226,6 +227,22 @@ impl Library {
         notes.find(|note| note.title_id == id && note.path != path)
     }
 
+    /// The daily note before or after a day. Days without a note are skipped.
+    pub fn day_beside(&self, day: Date, later: bool) -> Option<&Arc<Entry>> {
+        let days = self.notes.iter().filter_map(|note| {
+            let other = Date::of_daily_note(&note.path)?;
+            Some((other, note))
+        });
+        let beside = if later {
+            days.filter(|(other, _)| *other > day)
+                .min_by_key(|(other, _)| *other)
+        } else {
+            days.filter(|(other, _)| *other < day)
+                .max_by_key(|(other, _)| *other)
+        };
+        beside.map(|(_, note)| note)
+    }
+
     pub fn at(&self, path: &Path) -> Option<&Arc<Entry>> {
         self.notes.iter().find(|note| note.path == path)
     }
@@ -359,42 +376,6 @@ impl Librarian {
     /// Looks for changed notes within a second, and publishes only if there are any.
     pub fn refresh_soon(&self) {
         let _ = self.requests.send(Request::Soon);
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Date {
-    pub year: i32,
-    pub month: u8,
-    pub day: u8,
-}
-
-impl Date {
-    /// Days since some fixed day, in the Gregorian calendar.
-    fn number(self) -> i32 {
-        // Counting years from March puts the leap day at the end.
-        let month = i32::from(self.month);
-        let (year, month) = if month > 2 {
-            (self.year, month - 3)
-        } else {
-            (self.year - 1, month + 9)
-        };
-        let leap_days = year.div_euclid(4) - year.div_euclid(100) + year.div_euclid(400);
-        year * 365 + leap_days + (month * 153 + 2) / 5 + i32::from(self.day)
-    }
-
-    /// Today, Yesterday, 18 Dec, or 18 Dec 2025 in another year.
-    pub fn label(self, today: Self) -> String {
-        const MONTHS: [&str; 12] = [
-            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-        ];
-        let month = MONTHS[usize::from(self.month.clamp(1, 12) - 1)];
-        match today.number() - self.number() {
-            0 => "Today".into(),
-            1 => "Yesterday".into(),
-            _ if self.year == today.year => format!("{} {month}", self.day),
-            _ => format!("{} {month} {}", self.day, self.year),
-        }
     }
 }
 
@@ -596,22 +577,34 @@ mod tests {
     }
 
     #[test]
+    fn the_day_beside_another_has_a_note() {
+        let dir = folder(&[
+            ("2026-12-19.md", "# Saturday"),
+            ("2026-12-28.md", "# Monday"),
+            ("2025-12-30.md", ""),
+            ("2026-12-20 2.md", ""),
+            ("Plan.md", ""),
+        ]);
+        let library = read(&dir);
+        let date = |month, day| Date {
+            year: 2026,
+            month,
+            day,
+        };
+        let beside = |day, later| {
+            let note = library.day_beside(day, later);
+            note.map(|note| note.title.as_str())
+        };
+        assert_eq!(beside(date(12, 21), false), Some("Saturday"));
+        assert_eq!(beside(date(12, 21), true), Some("Monday"));
+        assert_eq!(beside(date(12, 19), false), Some("2025-12-30"));
+        assert_eq!(beside(date(12, 28), true), None);
+    }
+
+    #[test]
     fn a_missing_folder_is_an_empty_library() {
         let dir = tempdir().unwrap();
         let library = Library::read(&dir.path().join("none"), &Library::default());
         assert!(library.is_empty());
-    }
-
-    #[test]
-    fn dates_are_short() {
-        let date = |year, month, day| Date { year, month, day };
-        let label = |a: Date, today| a.label(today);
-        assert_eq!(label(date(2026, 12, 21), date(2026, 12, 21)), "Today");
-        assert_eq!(label(date(2025, 12, 31), date(2026, 1, 1)), "Yesterday");
-        assert_eq!(label(date(2024, 2, 29), date(2024, 3, 1)), "Yesterday");
-        assert_eq!(label(date(2026, 2, 28), date(2026, 3, 1)), "Yesterday");
-        assert_eq!(label(date(2026, 12, 9), date(2026, 12, 21)), "9 Dec");
-        assert_eq!(label(date(2025, 12, 9), date(2026, 12, 21)), "9 Dec 2025");
-        assert_eq!(label(date(2026, 12, 22), date(2026, 12, 21)), "22 Dec");
     }
 }
