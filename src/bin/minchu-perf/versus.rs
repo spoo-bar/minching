@@ -1,4 +1,4 @@
-//! Compares Minching with Notepad. Notepad cannot report its frames, so both apps are measured
+//! Compares Minchu with Notepad. Notepad cannot report its frames, so both apps are measured
 //! from outside in the same way: by looking at the screen until it shows the text.
 
 use crate::screen::Picture;
@@ -44,7 +44,7 @@ const TYPED_LINE: usize = 8;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Contender {
-    Minching,
+    Minchu,
     Notepad,
 }
 
@@ -63,7 +63,7 @@ pub fn compare_with_notepad(app: &Path, runs: usize) -> Result<()> {
     let scratch = Scratch::new();
     let notepad = notepad();
     let contenders = [
-        (Contender::Minching, app),
+        (Contender::Minchu, app),
         (Contender::Notepad, notepad.as_path()),
     ];
     // The first launch of each only warms it up.
@@ -82,8 +82,8 @@ pub fn compare_with_notepad(app: &Path, runs: usize) -> Result<()> {
             }
         }
     }
-    let [minching, notepad] = &measured;
-    print(minching, notepad);
+    let [minchu, notepad] = &measured;
+    print(minchu, notepad);
     Ok(())
 }
 
@@ -100,7 +100,7 @@ fn notepad() -> PathBuf {
         })
 }
 
-fn print(minching: &[Run], notepad: &[Run]) {
+fn print(minchu: &[Run], notepad: &[Run]) {
     let program = &notepad[0].program;
     let kind = if program.iter().any(|part| part == "WindowsApps") {
         "Notepad of Windows 11"
@@ -111,9 +111,9 @@ fn print(minching: &[Run], notepad: &[Run]) {
         "Compared with the {kind}: {}\n\n| {:<28} | {:>8} | {:>8} | {:<14} | {:<16} |",
         program.display(),
         "Median",
-        "Minching",
+        "Minchu",
         "Notepad",
-        "Minching has",
+        "Minchu has",
         "95% interval",
     );
     println!("|---|---:|---:|---|---|");
@@ -124,24 +124,24 @@ fn print(minching: &[Run], notepad: &[Run]) {
         ("memory in RAM, MB", |run| run.memory),
     ];
     for (what, value) in rows {
-        let minching = Vec::from_iter(minching.iter().map(value));
+        let minchu = Vec::from_iter(minchu.iter().map(value));
         let notepad = Vec::from_iter(notepad.iter().map(value));
-        let comparison = Comparison::new(&minching, &notepad);
+        let comparison = Comparison::new(&minchu, &notepad);
         println!(
             "| {what:<28} | {:>8.1} | {:>8.1} | {:<14} | {:<16} |",
-            median(&minching),
+            median(&minchu),
             median(&notepad),
             format!("{:.2} x Notepad", comparison.ratio),
             format!("{:.2} to {:.2}", comparison.low, comparison.high),
         );
     }
-    let looks = Vec::from_iter(minching.iter().chain(notepad).map(|run| run.look));
+    let looks = Vec::from_iter(minchu.iter().chain(notepad).map(|run| run.look));
     println!(
-        "\n{} launches of each, both with the same {LINES} lines of text. Below 1.00, Minching \
+        "\n{} launches of each, both with the same {LINES} lines of text. Below 1.00, Minchu \
          is faster or smaller. Both are timed by looking at the screen every {:.1} ms, so these \
-         times are longer than the ones that Minching reports itself, and a smaller difference \
-         than that means little. A slower Minching does not fail.",
-        minching.len(),
+         times are longer than the ones that Minchu reports itself, and a smaller difference \
+         than that means little. A slower Minchu does not fail.",
+        minchu.len(),
         median(&looks),
     );
 }
@@ -150,13 +150,13 @@ fn measure(contender: Contender, program: &Path, scratch: &Scratch) -> Result<Ru
     scratch.reset()?;
     // Notepad would show the formatting of an .md file, which is more work than plain text.
     let name = match contender {
-        Contender::Minching => "Versus.md",
+        Contender::Minchu => "Versus.md",
         Contender::Notepad => "Versus.txt",
     };
     let file = scratch.notes().join(name);
     fs::write(&file, LINE.repeat(LINES))?;
     let mut command = Command::new(program);
-    if contender == Contender::Minching {
+    if contender == Contender::Minchu {
         command.arg("--state-dir").arg(scratch.state());
         command.arg("--notes-dir").arg(scratch.notes());
     }

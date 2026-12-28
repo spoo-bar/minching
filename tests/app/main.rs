@@ -403,7 +403,7 @@ fn the_jump_list_has_five_recent_notes() {
 }
 
 #[test]
-fn the_tasks_of_the_jump_list_work_in_a_running_minching() {
+fn the_tasks_of_the_jump_list_work_in_a_running_minchu() {
     let folders = Folders::with_note("one");
     let session = Session::launch(&folders);
     let start = |task: &str| {
@@ -430,7 +430,7 @@ fn the_tasks_of_the_jump_list_work_in_a_running_minching() {
 }
 
 #[test]
-fn the_tasks_of_the_jump_list_start_minching() {
+fn the_tasks_of_the_jump_list_start_minchu() {
     let folders = Folders::with_note("one");
     let session = Session::launch_with(&folders, "--today");
     session.type_text("Milk");
@@ -485,7 +485,7 @@ fn a_quick_note_opens_while_the_window_is_closed() {
 }
 
 #[test]
-fn minching_starts_in_the_tray_without_a_window() {
+fn minchu_starts_in_the_tray_without_a_window() {
     let folders = Folders::with_note("one");
     let session = Session::launch_in_tray(&folders);
     assert!(!unsafe { IsWindowVisible(session.window) }.as_bool());
@@ -1121,10 +1121,10 @@ fn an_idle_window_uses_no_processor_time() {
     let before = session.cpu_time();
     let lines = session.lines_during(3 * SECOND);
     let used = session.cpu_time() - before;
-    assert!(lines.is_empty(), "Minching drew while idle: {lines:?}");
+    assert!(lines.is_empty(), "Minchu drew while idle: {lines:?}");
     // Windows counts in steps of about 16 ms.
     let most = Duration::from_millis(50);
-    assert!(used <= most, "Minching used {used:?} in 3 idle seconds");
+    assert!(used <= most, "Minchu used {used:?} in 3 idle seconds");
 }
 
 #[test]

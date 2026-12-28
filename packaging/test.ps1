@@ -14,10 +14,10 @@ function Wait-Until($what, [scriptblock]$condition) {
 }
 
 function Wait-Window {
-    Wait-Until 'Minching shows its window' {
-        Get-Process minching -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0
+    Wait-Until 'Minchu shows its window' {
+        Get-Process minchu -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0
     }
-    Get-Process minching
+    Get-Process minchu
 }
 
 function Invoke-Setup($exe, $arguments) {
@@ -27,53 +27,53 @@ function Invoke-Setup($exe, $arguments) {
 }
 
 $silent = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
-$installed = "$env:LOCALAPPDATA\Programs\Minching"
+$installed = "$env:LOCALAPPDATA\Programs\Minchu"
 
 Write-Host 'Installer: install and start'
-Invoke-Setup dist\Minching-Setup.exe $silent
-Start-Process "$installed\minching.exe"
+Invoke-Setup dist\Minchu-Setup.exe $silent
+Start-Process "$installed\minchu.exe"
 $first = Wait-Window
 
-Write-Host 'Installer: update while Minching runs'
-Invoke-Setup dist\Minching-Setup.exe $silent
-Wait-Until 'the update closes Minching' { $first.HasExited }
+Write-Host 'Installer: update while Minchu runs'
+Invoke-Setup dist\Minchu-Setup.exe $silent
+Wait-Until 'the update closes Minchu' { $first.HasExited }
 
-Write-Host 'Installer: uninstall while Minching runs in the tray'
-Start-Process "$installed\minching.exe"
+Write-Host 'Installer: uninstall while Minchu runs in the tray'
+Start-Process "$installed\minchu.exe"
 $second = Wait-Window
 Start-Sleep -Seconds 2
 $second.CloseMainWindow() | Out-Null
 Start-Sleep -Seconds 2
-if ($second.HasExited) { throw 'Closing the window ended Minching' }
+if ($second.HasExited) { throw 'Closing the window ended Minchu' }
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-$command = (Get-ItemProperty $run).Minching
-if ($command -ne "`"$installed\minching.exe`" --tray") { throw "Windows would start $command" }
-$class = 'HKCU:\Software\Classes\Minching.md'
+$command = (Get-ItemProperty $run).Minchu
+if ($command -ne "`"$installed\minchu.exe`" --tray") { throw "Windows would start $command" }
+$class = 'HKCU:\Software\Classes\Minchu.md'
 $command = (Get-Item "$class\shell\open\command").GetValue('')
-if ($command -ne "`"$installed\minching.exe`" `"%1`"") { throw "A double click would start $command" }
-$version = (Get-Item "$installed\minching.exe").VersionInfo
-if ($version.FileDescription -ne 'Minching') { throw "The exe is called $($version.FileDescription)" }
+if ($command -ne "`"$installed\minchu.exe`" `"%1`"") { throw "A double click would start $command" }
+$version = (Get-Item "$installed\minchu.exe").VersionInfo
+if ($version.FileDescription -ne 'Minchu') { throw "The exe is called $($version.FileDescription)" }
 Add-Type -Namespace Native -Name Shell -MemberDefinition @'
 [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
 public static extern int AssocQueryStringW(int flags, int what, string type, string extra, System.Text.StringBuilder text, ref uint size);
 '@
 # The name in "Open with". Windows may have kept the file name from an older version.
 $names = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache'
-foreach ($kept in $null, 'minching.exe') {
+foreach ($kept in $null, 'minchu.exe') {
     if ($kept) {
         if (-not (Test-Path $names)) { New-Item $names -Force | Out-Null }
-        Set-ItemProperty $names "$installed\minching.exe.FriendlyAppName" $kept
+        Set-ItemProperty $names "$installed\minchu.exe.FriendlyAppName" $kept
     }
     $size = [uint32]260
     $name = [System.Text.StringBuilder]::new(260)
-    $result = [Native.Shell]::AssocQueryStringW(0, 4, 'Minching.md', $null, $name, [ref]$size)
+    $result = [Native.Shell]::AssocQueryStringW(0, 4, 'Minchu.md', $null, $name, [ref]$size)
     Write-Host "Open with shows: $name (kept: $kept, result $result)"
-    if ("$name" -ne 'Minching') { throw "Open with would show $name" }
+    if ("$name" -ne 'Minchu') { throw "Open with would show $name" }
 }
 Invoke-Setup "$installed\unins000.exe" $silent
-Wait-Until 'the exe is gone' { -not (Test-Path "$installed\minching.exe") }
-if ((Get-Item $run).Property -contains 'Minching') { throw 'Windows would still start Minching' }
-if (Test-Path $class) { throw 'Windows would still offer Minching for Markdown files' }
+Wait-Until 'the exe is gone' { -not (Test-Path "$installed\minchu.exe") }
+if ((Get-Item $run).Property -contains 'Minchu') { throw 'Windows would still start Minchu' }
+if (Test-Path $class) { throw 'Windows would still offer Minchu for Markdown files' }
 
 Write-Host 'Chocolatey: install for everyone, start and uninstall'
 # The release does not exist yet, so a copy of the package takes the installer from dist.
@@ -81,17 +81,17 @@ $copy = 'target\choco-test'
 if (Test-Path $copy) { Remove-Item -Recurse -Force $copy }
 Copy-Item -Recurse target\choco $copy
 $script = "$copy\tools\chocolateyinstall.ps1"
-$setupPath = (Resolve-Path dist\Minching-Setup.exe).Path
+$setupPath = (Resolve-Path dist\Minchu-Setup.exe).Path
 (Get-Content -Raw $script) -replace 'https://[^'']+', $setupPath | Set-Content $script
-$version = (Get-ChildItem dist\minching.*.nupkg).BaseName -replace '^minching\.'
-choco pack "$copy\minching.nuspec" --version $version --output-directory $copy
-choco install minching --source (Resolve-Path $copy).Path --yes --no-progress
-Start-Process "$env:ProgramFiles\Minching\minching.exe"
+$version = (Get-ChildItem dist\minchu.*.nupkg).BaseName -replace '^minchu\.'
+choco pack "$copy\minchu.nuspec" --version $version --output-directory $copy
+choco install minchu --source (Resolve-Path $copy).Path --yes --no-progress
+Start-Process "$env:ProgramFiles\Minchu\minchu.exe"
 $process = Wait-Window
 Stop-Process -Id $process.Id
 $process.WaitForExit()
-choco uninstall minching --yes
-Wait-Until 'Chocolatey removed the exe' { -not (Test-Path "$env:ProgramFiles\Minching\minching.exe") }
+choco uninstall minchu --yes
+Wait-Until 'Chocolatey removed the exe' { -not (Test-Path "$env:ProgramFiles\Minchu\minchu.exe") }
 
 # Not every runner image has winget.
 if (Get-Command winget -ErrorAction SilentlyContinue) {
@@ -111,11 +111,11 @@ Import-Certificate -FilePath target\test.cer -CertStoreLocation Cert:\LocalMachi
 $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" |
     Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
 # A copy, so that the package for the Store stays unsigned.
-Copy-Item dist\Minching.msix target\test.msix
+Copy-Item dist\Minchu.msix target\test.msix
 & $signtool.FullName sign /fd SHA256 /sha1 $certificate.Thumbprint target\test.msix
 Add-AppxPackage target\test.msix
 $package = Get-AppxPackage $manifest.Package.Identity.Name
-Start-Process "shell:AppsFolder\$($package.PackageFamilyName)!Minching"
+Start-Process "shell:AppsFolder\$($package.PackageFamilyName)!Minchu"
 $process = Wait-Window
 if (-not $process.Path.StartsWith($package.InstallLocation)) { throw "Started $($process.Path)" }
 Stop-Process -Id $process.Id

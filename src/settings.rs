@@ -21,9 +21,9 @@ pub struct Settings {
     /// The file name of the note that was open last.
     pub last_note: Option<String>,
     pub quick_note: QuickNoteKeys,
-    /// `None` until Minching has set it up for the first time.
+    /// `None` until Minchu has set it up for the first time.
     pub start_with_windows: Option<bool>,
-    /// The user was told that Minching goes on running in the tray.
+    /// The user was told that Minchu goes on running in the tray.
     pub knows_tray: bool,
 }
 
@@ -145,7 +145,7 @@ mod tests {
     #[test]
     fn settings_survive_a_restart() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("Minching").join("settings.ini");
+        let path = dir.path().join("Minchu").join("settings.ini");
         for settings in [
             Settings {
                 notes_dir: Some(r"C:\Users\Jörg\a=b ".into()),

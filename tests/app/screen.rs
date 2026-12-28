@@ -25,10 +25,10 @@ pub struct Area {
 
 impl Shot {
     /// Takes a picture once the window has come to rest, and keeps it as `name`.bmp for people
-    /// if `MINCHING_SCREENSHOTS` names a folder.
+    /// if `MINCHU_SCREENSHOTS` names a folder.
     pub fn take(session: &Session, name: &str) -> Self {
         session.wait_until_idle();
-        assert!(session.is_in_front(), "another window covers Minching");
+        assert!(session.is_in_front(), "another window covers Minchu");
         let mut size = RECT::default();
         let mut origin = POINT::default();
         unsafe {
@@ -42,7 +42,7 @@ impl Shot {
             scale: session.scale(),
             pixels: screen_pixels(origin, size.right, size.bottom),
         };
-        if let Some(folder) = env::var_os("MINCHING_SCREENSHOTS") {
+        if let Some(folder) = env::var_os("MINCHU_SCREENSHOTS") {
             shot.save(&Path::new(&folder).join(name).with_extension("bmp"));
         }
         shot
