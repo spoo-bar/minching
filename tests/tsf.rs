@@ -5,12 +5,10 @@ use std::cell::{Cell, RefCell};
 use std::fs;
 use std::rc::Rc;
 use std::sync::Once;
-use std::sync::Once;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use windows::Win32::Foundation::{LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
-use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_ESCAPE, VK_HOME};
@@ -177,7 +175,6 @@ struct Editor {
 impl Editor {
     fn open(text: &str) -> Self {
         keep_com_loaded();
-        keep_com_loaded_between_tests();
         let folder = tempfile::tempdir().unwrap();
         fs::write(folder.path().join("Note.md"), text).unwrap();
         let options = Options {
@@ -316,15 +313,6 @@ fn keep_com_loaded() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         unsafe { CoIncrementMTAUsage() }.expect("COM did not start");
-    });
-}
-
-/// Every test has a thread of its own. When the last one that uses COM ends, Windows unloads
-/// objects that windows-core still keeps a pointer to.
-fn keep_com_loaded_between_tests() {
-    static KEPT: Once = Once::new();
-    KEPT.call_once(|| {
-        unsafe { CoIncrementMTAUsage() }.unwrap();
     });
 }
 
