@@ -3,12 +3,12 @@
 use super::{App, Postbox, WM_FILE_EVENT, WM_FOLDER_CHANGED};
 use crate::autosave::{Autosaver, FileEvent};
 use crate::document::{Change, Document, Selection};
+use crate::library::Library;
 use crate::store::OpenNote;
 use crate::win::search::{Parked, Search};
 use crate::win::watch::FolderWatch;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{self, Receiver};
 use windows::Win32::Foundation::HWND;
 
 /// Where the notes are.
@@ -28,6 +28,15 @@ pub(super) struct Note {
 }
 
 impl Note {
+    /// The library with the open note as it is in the window. A file from elsewhere is not in it.
+    pub(super) fn added_to(&self, library: &Library, text: String) -> Library {
+        if self.is_outside() {
+            library.clone()
+        } else {
+            library.with_note(&self.path, text)
+        }
+    }
+
     /// A file from somewhere else, which was opened by its path.
     pub(super) fn is_outside(&self) -> bool {
         self.path.parent() != Some(&self.folder.path)
@@ -103,11 +112,7 @@ impl App {
             self.earlier.insert(left.path, doc);
         }
         let after = self.doc.text();
-        let change = Change {
-            start: 0,
-            old_end: before.len_chars(),
-            new_end: after.len_chars(),
-        };
+        let change = Change::of_everything(&before, after);
         self.view.text_changed(&before, after, change);
         self.text_replaced(shown);
         if !same_folder {

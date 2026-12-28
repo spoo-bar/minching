@@ -18,8 +18,7 @@ mod text_menu;
 use super::app::{Action, App, Choice, Control, Postbox};
 use super::jump::JumpList;
 use super::paint::Painter;
-use super::system;
-use super::system::{Request, Trace};
+use super::system::{self, Request, Trace};
 use super::tray::Tray;
 use super::tsf::TextInput;
 use super::view::Fonts;
@@ -31,17 +30,17 @@ pub use graphics::Graphics;
 use messages::WM_COLORS;
 use mouse::Click;
 pub use open_windows::{NewWindow, Opens, Windows};
+use places::FirstNote;
 pub use places::Places;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
-use std::time::SystemTime;
 use windows::Foundation::TypedEventHandler;
 use windows::UI::ViewManagement::UISettings;
-use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Error, Result};
+use windows::core::Result;
 
 /// What all windows use.
 #[derive(Clone)]
@@ -121,40 +120,14 @@ impl Shell {
         let reduced_motion = !colors.AnimationsEnabled().unwrap_or(true);
         let is_main = matches!(opens, Opens::Main);
         let is_quick = matches!(opens, Opens::QuickNote);
-        let mut opened_file = None;
-        let (note, folder) = if let Opens::Note(NewWindow { note, at_top }) = opens {
-            opened_file = at_top.then_some(Ok(()));
-            (note, places.borrow().folder())
-        } else if is_quick {
-            let places = places.borrow();
-            (store::quick_note(&places.notes_dir()), places.folder())
-        } else {
-            let request = places.borrow_mut().request.take();
-            let places = places.borrow();
-            let dir = places.notes_dir();
-            let is_file = matches!(request, Some(Request::File(_)));
-            let opened = match request {
-                Some(Request::File(file)) => Some(store::open_path(&store::resolve(&dir, &file))),
-                Some(Request::Today) => {
-                    let today = system::local_date(SystemTime::now());
-                    Some(store::open_day(&dir, today, &system::day_title(today)))
-                }
-                Some(Request::QuickNote) | None => None,
-            };
-            match opened {
-                Some(Ok(note)) => {
-                    opened_file = is_file.then_some(Ok(()));
-                    (note, places.folder())
-                }
-                opened => {
-                    opened_file = opened.map(|opened| opened.map(drop));
-                    let last = places.open_note();
-                    last.map_err(|error| Error::new(E_FAIL, error.to_string()))?
-                }
-            }
-        };
+        let FirstNote {
+            note,
+            folder,
+            at_top,
+            problem,
+        } = FirstNote::open(opens, &places)?;
         let mut app = App::new(hwnd, is_quick, fonts, palette, reduced_motion, note, folder);
-        if let Some(Err(error)) = &opened_file {
+        if let Some(error) = problem {
             app.set_notice(format!("Not opened: {error}"));
         }
         let shell = Self {
@@ -167,7 +140,7 @@ impl Shell {
             tray: RefCell::default(),
             jump,
             was_shown: Cell::new(false),
-            starts_at_top: Cell::new(matches!(opened_file, Some(Ok(())))),
+            starts_at_top: Cell::new(at_top),
             is_ready: Cell::new(false),
             // The other windows open after that has started.
             has_background: Cell::new(!is_main),

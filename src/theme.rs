@@ -1,3 +1,5 @@
+//! The colours for light and dark mode.
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 

@@ -1,3 +1,5 @@
+//! Watches a folder for changes by other programs.
+
 use std::path::Path;
 use std::thread::{self, JoinHandle};
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};

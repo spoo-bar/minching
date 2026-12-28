@@ -124,8 +124,8 @@ fn print(minchu: &[Run], notepad: &[Run]) {
         ("memory in RAM, MB", |run| run.memory),
     ];
     for (what, value) in rows {
-        let minchu = Vec::from_iter(minchu.iter().map(value));
-        let notepad = Vec::from_iter(notepad.iter().map(value));
+        let minchu: Vec<_> = minchu.iter().map(value).collect();
+        let notepad: Vec<_> = notepad.iter().map(value).collect();
         let comparison = Comparison::new(&minchu, &notepad);
         println!(
             "| {what:<28} | {:>8.1} | {:>8.1} | {:<14} | {:<16} |",
@@ -135,7 +135,7 @@ fn print(minchu: &[Run], notepad: &[Run]) {
             format!("{:.2} to {:.2}", comparison.low, comparison.high),
         );
     }
-    let looks = Vec::from_iter(minchu.iter().chain(notepad).map(|run| run.look));
+    let looks: Vec<_> = minchu.iter().chain(notepad).map(|run| run.look).collect();
     println!(
         "\n{} launches of each, both with the same {LINES} lines of text. Below 1.00, Minchu \
          is faster or smaller. Both are timed by looking at the screen every {:.1} ms, so these \
@@ -174,24 +174,12 @@ fn measure(contender: Contender, program: &Path, scratch: &Scratch) -> Result<Ru
         window: HWND::default(),
         process: None,
     };
-    let deadline = Instant::now() + PATIENCE;
-    let window = loop {
-        let new = visible_windows()
-            .into_iter()
-            .find(|window| !before.contains(window) && is_from(*window, &exe));
-        if let Some(window) = new {
-            break window;
-        }
-        if Instant::now() > deadline {
-            return Err("it did not open a window".into());
-        }
-        thread::sleep(Duration::from_millis(1));
-    };
+    let window = wait_for_window(&before, &exe)?;
     opened.window = window;
     let (launch, look) = wait_for_text(window, launched)?;
     opened.process = Some(Process::of(window)?);
     let process = opened.process.as_ref().ok_or("no process")?;
-    let memory = memory(process.0)?.0;
+    let memory = memory(process.0)?.in_ram;
     let program = process.program()?;
 
     let key = median(&type_keys(window)?);
@@ -211,6 +199,23 @@ fn measure(contender: Contender, program: &Path, scratch: &Scratch) -> Result<Ru
         look,
         program,
     })
+}
+
+/// The first window of `exe` that was not there `before`.
+fn wait_for_window(before: &[HWND], exe: &str) -> Result<HWND> {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let new = visible_windows()
+            .into_iter()
+            .find(|window| !before.contains(window) && is_from(*window, exe));
+        if let Some(window) = new {
+            return Ok(window);
+        }
+        if Instant::now() > deadline {
+            return Err("it did not open a window".into());
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
 }
 
 fn file_len_after_typing() -> u64 {

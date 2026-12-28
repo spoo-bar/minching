@@ -10,6 +10,7 @@ use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+use windows_canvas::Vector2;
 
 pub(super) const TIMER_DRAG: usize = 2;
 
@@ -46,11 +47,26 @@ impl Shell {
         }
     }
 
-    pub(super) fn on_mouse_move(&self, lparam: LPARAM) {
-        self.track_leave(CLIENT);
+    /// Where a message in the client area says that the mouse is: on the screen in pixels, and in
+    /// the client area in DIPs.
+    fn mouse_place(&self, lparam: LPARAM) -> (POINT, Vector2) {
         let mut screen = frame::point(lparam);
         let _ = unsafe { ClientToScreen(self.hwnd, &mut screen) };
-        let at = frame::to_client_dips(self.hwnd, screen);
+        (screen, frame::to_client_dips(self.hwnd, screen))
+    }
+
+    pub(super) fn on_frame_mouse_move(&self, button: Option<Control>, lparam: LPARAM) {
+        self.track_leave(TME_NONCLIENT);
+        self.with(|app| {
+            if app.mouse_moved(frame::point(lparam)) {
+                app.hover(button);
+            }
+        });
+    }
+
+    pub(super) fn on_mouse_move(&self, lparam: LPARAM) {
+        self.track_leave(CLIENT);
+        let (screen, at) = self.mouse_place(lparam);
         let dragged = self.with(|app| {
             if !app.mouse_moved(screen) {
                 return false;
@@ -64,9 +80,7 @@ impl Shell {
     }
 
     pub(super) fn on_press(&self, lparam: LPARAM) {
-        let mut screen = frame::point(lparam);
-        let _ = unsafe { ClientToScreen(self.hwnd, &mut screen) };
-        let at = frame::to_client_dips(self.hwnd, screen);
+        let (screen, at) = self.mouse_place(lparam);
         if self.with(|app| app.on_folder_link(at)) == Some(true) {
             self.pressed.set(Some(Control::FolderLink));
             return;
@@ -89,27 +103,20 @@ impl Shell {
 
     /// 2 for a double click and 3 for a triple click.
     fn count_click(&self, at: POINT) -> u32 {
-        unsafe {
-            let time = GetMessageTime();
-            let count = match self.last_click.get() {
-                Some(last)
-                    if time.wrapping_sub(last.time) as u32 <= GetDoubleClickTime()
-                        && (at.x - last.at.x).abs() <= GetSystemMetrics(SM_CXDOUBLECLK) / 2
-                        && (at.y - last.at.y).abs() <= GetSystemMetrics(SM_CYDOUBLECLK) / 2 =>
-                {
-                    last.count % 3 + 1
-                }
-                _ => 1,
-            };
-            self.last_click.set(Some(Click { time, at, count }));
-            count
-        }
+        let time = unsafe { GetMessageTime() };
+        let continues = |last: &Click| unsafe {
+            time.wrapping_sub(last.time) as u32 <= GetDoubleClickTime()
+                && (at.x - last.at.x).abs() <= GetSystemMetrics(SM_CXDOUBLECLK) / 2
+                && (at.y - last.at.y).abs() <= GetSystemMetrics(SM_CYDOUBLECLK) / 2
+        };
+        let last = self.last_click.get().filter(continues);
+        let count = last.map_or(1, |last| last.count % 3 + 1);
+        self.last_click.set(Some(Click { time, at, count }));
+        count
     }
 
     pub(super) fn on_release(&self, lparam: LPARAM) {
-        let mut screen = frame::point(lparam);
-        let _ = unsafe { ClientToScreen(self.hwnd, &mut screen) };
-        let at = frame::to_client_dips(self.hwnd, screen);
+        let (_, at) = self.mouse_place(lparam);
         let _ = unsafe { ReleaseCapture() };
         self.end_drag();
         let pressed = self.pressed.take();

@@ -1,4 +1,4 @@
-use crate::session::{Latency, Result, Scratch, Session};
+use crate::session::{Latency, Memory, Result, Scratch, Session};
 use crate::stats::{Comparison, median, p95};
 use crate::versus;
 use std::path::{Path, PathBuf};
@@ -134,7 +134,7 @@ fn measure_warm(options: &Options) -> Result<bool> {
     }
 
     let searches = measure_search(&options.app)?;
-    let (quick_notes, [in_ram, all]) = measure_tray(&options.app, &scratch, options.runs)?;
+    let (quick_notes, memory) = measure_tray(&options.app, &scratch, options.runs)?;
 
     let new = &runs[0];
     print_header();
@@ -152,10 +152,11 @@ fn measure_warm(options: &Options) -> Result<bool> {
         print_row("P5", "key press in search, 5,000 notes", 50.0, &searches),
     ];
     println!(
-        "\nP7, memory in the tray: {in_ram:.1} MB in RAM, {all:.1} MB with what Windows moved \
+        "\nP7, memory in the tray: {:.1} MB in RAM, {:.1} MB with what Windows moved \
          out of it. The target is 50 MB.\n\nMedian and p95 are until \
          the frame is on the screen. A missed target does not fail. A median over {HARD_LIMIT} ms \
-         does."
+         does.",
+        memory.in_ram, memory.all,
     );
 
     let within_baseline = match runs.get(1) {
@@ -182,7 +183,7 @@ fn measure_run(app: &Path, scratch: &Scratch) -> Result<Run> {
 }
 
 /// The latency of quick notes, and the median memory in the tray before them.
-fn measure_tray(app: &Path, scratch: &Scratch, runs: usize) -> Result<(Vec<Latency>, [f64; 2])> {
+fn measure_tray(app: &Path, scratch: &Scratch, runs: usize) -> Result<(Vec<Latency>, Memory)> {
     let mut quick_notes = Vec::new();
     let (mut in_ram, mut all) = (Vec::new(), Vec::new());
     for _ in 0..runs {
@@ -190,11 +191,15 @@ fn measure_tray(app: &Path, scratch: &Scratch, runs: usize) -> Result<(Vec<Laten
         session.wait_until_ready()?;
         session.close_to_tray()?;
         let memory = session.memory()?;
-        in_ram.push(memory.0);
-        all.push(memory.1);
+        in_ram.push(memory.in_ram);
+        all.push(memory.all);
         quick_notes.push(session.quick_note()?);
     }
-    Ok((quick_notes, [median(&in_ram), median(&all)]))
+    let memory = Memory {
+        in_ram: median(&in_ram),
+        all: median(&all),
+    };
+    Ok((quick_notes, memory))
 }
 
 fn measure_search(app: &Path) -> Result<Vec<Latency>> {

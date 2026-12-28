@@ -83,20 +83,14 @@ impl App {
     }
 
     pub fn go_to_end(&mut self) {
-        let end = Caret {
-            at: self.text().len_chars(),
-            upstream: false,
-        };
-        self.select(end.at, end);
+        let end = self.text().len_chars();
+        self.select(end, Caret::new(end));
         self.show_caret();
     }
 
     /// Selects this and scrolls to it, after going back to a note.
     pub fn go_back_to(&mut self, selection: Selection) {
-        let head = Caret {
-            at: selection.head,
-            upstream: false,
-        };
+        let head = Caret::new(selection.head);
         self.select(selection.anchor, head);
         self.show_caret();
     }
@@ -115,14 +109,8 @@ impl App {
         });
         self.goal_x = goal_x;
         let caret = match motion {
-            Motion::Left if !extend && !range.is_empty() => Caret {
-                at: range.start,
-                upstream: false,
-            },
-            Motion::Right if !extend && !range.is_empty() => Caret {
-                at: range.end,
-                upstream: false,
-            },
+            Motion::Left if !extend && !range.is_empty() => Caret::new(range.start),
+            Motion::Right if !extend && !range.is_empty() => Caret::new(range.end),
             _ => self.target(motion),
         };
         match motion {

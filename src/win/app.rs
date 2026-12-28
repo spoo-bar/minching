@@ -1,3 +1,5 @@
+//! What a window shows and does, without its messages: the text, the open note and the search.
+
 mod completion;
 mod composition;
 mod links;
@@ -360,10 +362,7 @@ impl App {
                 self.edit(|doc| Some(doc.replace(range, "", EditKind::Deleting)));
             }
             Action::SelectAll => {
-                let head = Caret {
-                    at: self.text().len_chars(),
-                    upstream: false,
-                };
+                let head = Caret::new(self.text().len_chars());
                 self.select(0, head);
             }
             Action::Move {
@@ -412,11 +411,7 @@ impl App {
     /// Reports that the window shows another text than `before`.
     fn text_replaced(&mut self, before: Rope) {
         let after = self.text().clone();
-        let change = Change {
-            start: 0,
-            old_end: before.len_chars(),
-            new_end: after.len_chars(),
-        };
+        let change = Change::of_everything(&before, &after);
         self.events.edits.push(TextEdit {
             before,
             after,

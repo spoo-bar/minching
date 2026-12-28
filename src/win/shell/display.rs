@@ -209,17 +209,9 @@ impl Shell {
     pub(super) fn dpi_changed(&self, lparam: LPARAM) {
         // While this message is being handled the new size does not arrive as WM_SIZE.
         if !self.placing.get() {
-            unsafe {
-                let RECT {
-                    left,
-                    top,
-                    right,
-                    bottom,
-                } = *(lparam.0 as *const RECT);
-                let flags = SWP_NOZORDER | SWP_NOACTIVATE;
-                let (width, height) = (right - left, bottom - top);
-                let _ = SetWindowPos(self.hwnd, None, left, top, width, height, flags);
-            }
+            // SAFETY: with this message Windows sends the place that it suggests.
+            let suggested = unsafe { *(lparam.0 as *const RECT) };
+            let _ = frame::move_to(self.hwnd, suggested);
         }
         self.resized();
     }

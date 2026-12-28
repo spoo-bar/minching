@@ -1,3 +1,5 @@
+//! Keys that open a quick note from any app.
+
 use std::fmt;
 use std::str::FromStr;
 

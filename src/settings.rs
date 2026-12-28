@@ -1,3 +1,5 @@
+//! The settings file.
+
 use crate::shortcut::Shortcut;
 use crate::store::{is_missing, read_patiently, replace_file};
 use std::io::{self, Write};

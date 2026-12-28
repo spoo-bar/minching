@@ -20,6 +20,9 @@ use windows_text::{
 };
 
 pub const LINE_HEIGHT: f32 = 30.0;
+/// Between the footer and the left and right edge of the window.
+pub const FOOTER_MARGIN: f32 = 28.0;
+pub const FOOTER_HEIGHT: f32 = 20.0;
 const CARET_WIDTH: f32 = 2.0;
 /// Fluent's typeface, which comes with Windows 11, and what to use where it is missing.
 const FAMILIES: [&str; 2] = ["Segoe UI Variable Text", "Segoe UI"];
@@ -88,7 +91,7 @@ impl Fonts {
             row: one_line(18.0, ROW_LINE),
             excerpt: one_line(14.0, ROW_LINE),
             date: one_line(14.0, ROW_LINE),
-            footer: one_line(14.0, 20.0),
+            footer: one_line(14.0, FOOTER_HEIGHT),
         })
     }
 }
@@ -106,6 +109,16 @@ struct Spot {
 pub struct Caret {
     pub at: usize,
     pub upstream: bool,
+}
+
+impl Caret {
+    /// At a soft wrap this is the start of the second line.
+    pub fn new(at: usize) -> Self {
+        Self {
+            at,
+            upstream: false,
+        }
+    }
 }
 
 pub struct Hit {
@@ -501,6 +514,15 @@ impl View {
         visible
     }
 
+    /// The y at which a paragraph starts. `None` when it is out of sight.
+    fn top_of(&mut self, doc: &Document, line: usize) -> Option<f32> {
+        let mut visible = self.visible(doc).into_iter();
+        visible
+            .find(|(number, _)| *number == line)
+            .map(|(_, top)| top)
+    }
+
+    /// Calls `draw` for each visible paragraph, with its top left.
     pub fn draw_text(&mut self, doc: &Document, mut draw: impl FnMut(Vector2, &Paragraph)) {
         let x = self.left();
         let visible = self.visible(doc);
@@ -571,10 +593,7 @@ impl View {
     /// The caret, centred in its line and between the characters. `None` when out of sight.
     pub fn caret_rect(&mut self, doc: &Document, caret: Caret) -> Option<Rect> {
         let (spot, x) = self.locate(doc, caret);
-        let (_, top) = self
-            .visible(doc)
-            .into_iter()
-            .find(|(line, _)| *line == spot.line)?;
+        let top = self.top_of(doc, spot.line)?;
         let paragraph = self.paragraph(doc, spot.line);
         let (line_height, height) = (paragraph.line_height, paragraph.caret_height);
         let left = self.snap(self.left() + x - CARET_WIDTH / 2.0);
@@ -600,8 +619,7 @@ impl View {
     pub fn after_caret(&mut self, doc: &Document, caret: Caret) -> Option<(Rect, TextFormat)> {
         const CARET_ROOM: f32 = 2.0;
         let (spot, x) = self.locate(doc, caret);
-        let mut visible = self.visible(doc).into_iter();
-        let (_, top) = visible.find(|(line, _)| *line == spot.line)?;
+        let top = self.top_of(doc, spot.line)?;
         let line = String::from(doc.text().slice(doc.line_range(spot.line)));
         let face = match markdown::Line::parse(&line).block {
             markdown::Block::Heading(1) => &self.fonts.title,
@@ -624,10 +642,16 @@ impl View {
         Some((area, format))
     }
 
+    /// The y at which the footer starts.
+    pub fn footer_top(&self) -> f32 {
+        self.size.y - 40.0
+    }
+
+    /// Where a text at the left end of the footer goes.
     pub fn footer_label(&self, label: &str) -> Rect {
-        let room = (self.size.x - 2.0 * 28.0).max(1.0);
-        let layout = TextLayout::new(label, &self.fonts.footer, room, 20.0);
+        let room = (self.size.x - 2.0 * FOOTER_MARGIN).max(1.0);
+        let layout = TextLayout::new(label, &self.fonts.footer, room, FOOTER_HEIGHT);
         let width = layout.metrics().width.min(room);
-        Rect::from_xywh(28.0, self.size.y - 40.0, width, 20.0)
+        Rect::from_xywh(FOOTER_MARGIN, self.footer_top(), width, FOOTER_HEIGHT)
     }
 }

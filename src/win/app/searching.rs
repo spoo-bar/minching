@@ -131,12 +131,7 @@ impl App {
             let (path, text) = (&self.note.path, search.parked.doc.text());
             let (library, title) = if self.note.exists {
                 let title = store::title(path, text.lines().map(Cow::<str>::from));
-                let library = if self.note.is_outside() {
-                    library.clone()
-                } else {
-                    library.with_note(path, text.into())
-                };
-                (library, Some(title))
+                (self.note.added_to(library, text.into()), Some(title))
             } else {
                 (library.clone(), None)
             };

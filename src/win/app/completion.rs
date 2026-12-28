@@ -2,8 +2,7 @@
 
 use super::App;
 use crate::document::{EditKind, Selection};
-use crate::markdown;
-use crate::markdown::Line;
+use crate::markdown::{self, Line};
 use std::borrow::Cow;
 use windows_canvas::Rect;
 use windows_text::TextFormat;
@@ -34,13 +33,8 @@ impl App {
             // Without the half of a word that is being typed, which may be saved already.
             let mut note = self.text().clone();
             note.remove(head - typed.chars().count()..head);
-            let suggestions = if self.note.is_outside() {
-                library.complete_tag(typed)
-            } else {
-                let library = library.with_note(&self.note.path, note.into());
-                library.complete_tag(typed)
-            };
-            self.suggestions = suggestions.into();
+            let library = self.note.added_to(library, note.into());
+            self.suggestions = library.complete_tag(typed).into();
         }
     }
 

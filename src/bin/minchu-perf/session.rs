@@ -242,7 +242,7 @@ impl<'a> Session<'a> {
     }
 
     /// See [`memory`].
-    pub fn memory(&self) -> Result<(f64, f64)> {
+    pub fn memory(&self) -> Result<Memory> {
         memory(HANDLE(self.app.as_raw_handle()))
     }
 
@@ -328,16 +328,22 @@ impl Drop for Session<'_> {
     }
 }
 
-/// The memory that only this process uses, in MB: what is in RAM now, and all of it.
-pub fn memory(process: HANDLE) -> Result<(f64, f64)> {
+/// The memory that only one process uses, in MB.
+pub struct Memory {
+    pub in_ram: f64,
+    /// With what Windows moved out of RAM.
+    pub all: f64,
+}
+
+pub fn memory(process: HANDLE) -> Result<Memory> {
     let mut counters = PROCESS_MEMORY_COUNTERS_EX2::default();
     let size = size_of_val(&counters) as u32;
     unsafe { GetProcessMemoryInfo(process, (&raw mut counters).cast(), size) }?;
     let megabytes = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
-    Ok((
-        megabytes(counters.PrivateWorkingSetSize),
-        megabytes(counters.PrivateUsage),
-    ))
+    Ok(Memory {
+        in_ram: megabytes(counters.PrivateWorkingSetSize),
+        all: megabytes(counters.PrivateUsage),
+    })
 }
 
 pub fn bring_to_front(window: HWND) -> Result<()> {
@@ -432,7 +438,7 @@ pub fn press_keys(keys: &[VIRTUAL_KEY]) -> Result<()> {
     };
     let down = keys.iter().map(|key| event(key, KEYBD_EVENT_FLAGS(0)));
     let up = keys.iter().rev().map(|key| event(key, KEYEVENTF_KEYUP));
-    let events = Vec::from_iter(down.chain(up));
+    let events: Vec<_> = down.chain(up).collect();
     let sent = unsafe { SendInput(&events, size_of::<INPUT>() as i32) };
     if sent as usize != events.len() {
         return Err("Windows refused the simulated key press".into());

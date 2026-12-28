@@ -1,3 +1,5 @@
+//! Reads and writes notes. A crash or a second program never costs any text.
+
 use crate::date::Date;
 use crate::markdown;
 use ropey::Rope;

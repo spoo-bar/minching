@@ -37,6 +37,17 @@ pub struct Change {
     pub new_end: usize,
 }
 
+impl Change {
+    /// Replaces the whole text.
+    pub fn of_everything(before: &Rope, after: &Rope) -> Self {
+        Self {
+            start: 0,
+            old_end: before.len_chars(),
+            new_end: after.len_chars(),
+        }
+    }
+}
+
 /// Decides which consecutive edits undo as one step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditKind {

@@ -1,8 +1,7 @@
 //! The graphics device that all windows draw with.
 
 use std::cell::{Cell, RefCell};
-use std::thread;
-use std::thread::JoinHandle;
+use std::thread::{self, JoinHandle};
 use windows::Win32::Foundation::E_FAIL;
 use windows::core::Result;
 use windows_canvas::GpuDevice;

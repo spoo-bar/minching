@@ -3,11 +3,29 @@
 use super::Shell;
 use super::open_windows::NewWindow;
 use crate::autosave::FileEvent;
-use crate::store;
+use crate::store::{self, OpenNote};
 use crate::win::app::{App, Choice};
 use crate::win::system;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+
+/// The note that comes next in a window.
+struct Next {
+    opened: io::Result<OpenNote>,
+    arrival: Arrival,
+    /// The note that was open before is in the Recycle Bin.
+    deleted: Option<PathBuf>,
+}
+
+/// Where the caret goes in the next note.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Arrival {
+    Start,
+    End,
+    /// Where it was when the note was open before.
+    Back,
+}
 
 impl Shell {
     /// Shows a note that was asked for outside this window. While this window is on the screen it
@@ -17,7 +35,7 @@ impl Shell {
         let today = system::local_date(SystemTime::now());
         let path = match &choice {
             Choice::Open(path) | Choice::TakeOver(path) => path.clone(),
-            _ => dir.join(format!("{}.md", today.file_stem())),
+            _ => self.places.borrow().day_path(today),
         };
         if let Some(shell) = self.windows.showing(&path) {
             shell.come_forward();
@@ -63,25 +81,8 @@ impl Shell {
     pub(super) fn follow(&self, choice: Option<Choice>) {
         let Some(choice) = choice else { return };
         self.end_composition();
-        let dir = self.places.borrow().notes_dir();
-        let today = system::local_date(SystemTime::now());
-        let today_path = dir.join(format!("{}.md", today.file_stem()));
-        match &choice {
-            Choice::Stay => {
-                self.with(App::close_search);
-                return;
-            }
-            Choice::Tag(tag) => {
-                self.with(|app| app.search_tag(tag));
-                return;
-            }
-            Choice::Today if self.with(|app| app.is_open(&today_path)) == Some(true) => {
-                self.with(App::close_search);
-                return;
-            }
-            Choice::Today if self.switch_to(&today_path) => return,
-            Choice::Open(path) if self.switch_to(path) => return,
-            _ => {}
+        if self.follow_without_opening(&choice) {
+            return;
         }
         // The note stays open if it cannot be saved, and the footer then says why.
         let saved = self.with(|app| app.flush().is_ok());
@@ -89,73 +90,121 @@ impl Shell {
         if saved != Some(true) {
             return;
         }
-        let mut deleted = None;
-        let is_back = matches!(choice, Choice::Previous);
         let left = self.with(|app| app.note_path()).flatten();
-        let (opened, stays_at_end) = match choice {
-            Choice::Delete => {
-                // After the save above, so that the Recycle Bin gets the latest text.
-                let Some(Some(path)) = self.with(|app| app.note_path()) else {
-                    return;
-                };
-                if let Err(error) = system::recycle(self.hwnd, &path) {
-                    self.with(|app| app.set_notice(format!("Not deleted: {}", error.message())));
-                    return;
-                }
-                if !self.is_main {
-                    return self.close();
-                }
-                deleted = Some(path);
-                let last = store::open_last_note(&dir, None).map(|note| {
-                    // Another window has that one, so this one gets an empty note.
-                    match self.windows.showing(&note.path) {
-                        Some(_) => store::quick_note(&dir),
-                        None => note,
-                    }
-                });
-                (last, false)
+        if let Some(next) = self.open_choice(choice) {
+            self.show_next(next, left);
+            self.remember_note();
+        }
+    }
+
+    /// Follows a choice that needs no other note in this window. `false` if it does need one.
+    fn follow_without_opening(&self, choice: &Choice) -> bool {
+        match choice {
+            Choice::Stay => {
+                self.with(App::close_search);
+                true
             }
-            Choice::Create(title) => (store::create(&dir, &title), true),
-            Choice::Open(path) => (store::open_path(&path), false),
-            Choice::TakeOver(path) => (store::open_path(&path), true),
+            Choice::Tag(tag) => {
+                self.with(|app| app.search_tag(tag));
+                true
+            }
+            Choice::Today => {
+                let today = system::local_date(SystemTime::now());
+                let path = self.places.borrow().day_path(today);
+                if self.with(|app| app.is_open(&path)) == Some(true) {
+                    self.with(App::close_search);
+                    return true;
+                }
+                self.switch_to(&path)
+            }
+            Choice::Open(path) => self.switch_to(path),
+            _ => false,
+        }
+    }
+
+    /// Opens the note that a choice leads to. `None` if this window keeps the note it has.
+    fn open_choice(&self, choice: Choice) -> Option<Next> {
+        let dir = self.places.borrow().notes_dir();
+        let (opened, arrival) = match choice {
+            Choice::Delete => return self.delete_note(&dir),
+            Choice::Previous => (Ok(self.reopen_previous()?), Arrival::Back),
+            Choice::Open(path) => (store::open_path(&path), Arrival::Start),
+            Choice::TakeOver(path) => (store::open_path(&path), Arrival::End),
+            Choice::Create(title) => (store::create(&dir, &title), Arrival::End),
+            Choice::CreateTagged(tag) => (store::create_tagged(&dir, &tag), Arrival::End),
             // The caret goes to the end, where the day goes on.
             Choice::Today => {
+                let today = system::local_date(SystemTime::now());
                 let title = system::day_title(today);
-                (store::open_day(&dir, today, &title), true)
+                (store::open_day(&dir, today, &title), Arrival::End)
             }
-            Choice::Previous => {
-                // Another program may have moved or deleted some of them.
-                let mut previous = std::iter::from_fn(|| self.with(App::take_previous).flatten());
-                let Some(note) = previous.find_map(|path| store::open_path(&path).ok()) else {
-                    return;
-                };
-                if self.switch_to(&note.path) {
-                    return;
-                }
-                (Ok(note), false)
-            }
-            Choice::CreateTagged(tag) => (store::create_tagged(&dir, &tag), true),
-            Choice::Stay | Choice::Tag(_) => return,
+            Choice::Stay | Choice::Tag(_) => return None,
         };
+        Some(Next {
+            opened,
+            arrival,
+            deleted: None,
+        })
+    }
+
+    /// Moves the open note to the Recycle Bin, and opens the one that changed last.
+    fn delete_note(&self, dir: &Path) -> Option<Next> {
+        // After the note was saved, so that the Recycle Bin gets the latest text.
+        let path = self.with(|app| app.note_path()).flatten()?;
+        if let Err(error) = system::recycle(self.hwnd, &path) {
+            self.with(|app| app.set_notice(format!("Not deleted: {}", error.message())));
+            return None;
+        }
+        if !self.is_main {
+            self.close();
+            return None;
+        }
+        let opened = store::open_last_note(dir, None).map(|note| {
+            // Another window has that one, so this one gets an empty note.
+            match self.windows.showing(&note.path) {
+                Some(_) => store::quick_note(dir),
+                None => note,
+            }
+        });
+        Some(Next {
+            opened,
+            arrival: Arrival::Start,
+            deleted: Some(path),
+        })
+    }
+
+    /// The last note on the trail that can still be opened. `None` without one, or if another
+    /// window shows it.
+    fn reopen_previous(&self) -> Option<OpenNote> {
+        // Another program may have moved or deleted some of them.
+        let mut previous = std::iter::from_fn(|| self.with(App::take_previous).flatten());
+        let note = previous.find_map(|path| store::open_path(&path).ok())?;
+        (!self.switch_to(&note.path)).then_some(note)
+    }
+
+    /// Shows the next note in the place of the one at `left`.
+    fn show_next(&self, next: Next, left: Option<PathBuf>) {
         // Another window may have chosen another folder.
         let folder = self.places.borrow().folder();
-        self.with(|app| match opened {
-            Ok(note) => {
-                let selection = app.open_note(&note, folder);
-                if is_back {
-                    app.go_back_to(selection.unwrap_or_default());
-                } else if !stays_at_end {
-                    app.go_to_start();
-                }
-                match (&deleted, left) {
-                    (Some(path), _) => app.forget(path),
-                    (None, Some(left)) if !is_back => app.add_previous(left),
-                    _ => {}
-                }
+        self.with(|app| {
+            let note = match next.opened {
+                Ok(note) => note,
+                Err(error) => return app.set_notice(format!("Not opened: {error}")),
+            };
+            let selection = app.open_note(&note, folder);
+            match next.arrival {
+                Arrival::Start => app.go_to_start(),
+                Arrival::End => {}
+                Arrival::Back => app.go_back_to(selection.unwrap_or_default()),
             }
-            Err(error) => app.set_notice(format!("Not opened: {error}")),
+            if let Some(deleted) = &next.deleted {
+                app.forget(deleted);
+            } else if let Some(left) = left
+                && next.arrival != Arrival::Back
+            {
+                app.add_previous(left);
+            }
         });
-        self.remember_note();
     }
 
     pub(super) fn choose_folder(&self) {

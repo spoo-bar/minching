@@ -142,35 +142,45 @@ fn start(window: Postbox) -> (Sender<Request>, Receiver<Answer>) {
             Vec::new()
         };
         while let Ok(request) = inbox.recv() {
-            let mut latest = None;
             // While someone types, only the newest lines matter.
-            for request in std::iter::once(request).chain(inbox.try_iter()) {
-                match request {
-                    Request::Check(generation, lines) => latest = Some((generation, lines)),
-                    Request::Suggest(word, sender) => {
-                        let _ = sender.send(suggest(&checkers, &word));
-                    }
-                    Request::Learn(word) => {
-                        if let Some(first) = checkers.first() {
-                            let _ = unsafe { first.Add(&HSTRING::from(word)) };
-                        }
-                    }
-                }
+            let Some((generation, lines)) = serve(&checkers, request, &inbox) else {
+                continue;
+            };
+            let checked = lines.into_iter().map(|line| {
+                let errors = check(&checkers, &line);
+                (line, errors)
+            });
+            if outbox.send((generation, checked.collect())).is_err() {
+                return;
             }
-            if let Some((generation, lines)) = latest {
-                let check = |line: String| {
-                    let errors = check(&checkers, &line);
-                    (line, errors)
-                };
-                let lines = lines.into_iter().map(check).collect();
-                if outbox.send((generation, lines)).is_err() {
-                    return;
-                }
-                window.post(WM_SPELLING);
-            }
+            window.post(WM_SPELLING);
         }
     });
     (requests, answers)
+}
+
+/// Serves this request and all that wait, apart from the lines to check. Returns the newest of
+/// those with their generation.
+fn serve(
+    checkers: &[ISpellChecker],
+    request: Request,
+    inbox: &Receiver<Request>,
+) -> Option<(u32, Vec<String>)> {
+    let mut latest = None;
+    for request in std::iter::once(request).chain(inbox.try_iter()) {
+        match request {
+            Request::Check(generation, lines) => latest = Some((generation, lines)),
+            Request::Suggest(word, sender) => {
+                let _ = sender.send(suggest(checkers, &word));
+            }
+            Request::Learn(word) => {
+                if let Some(first) = checkers.first() {
+                    let _ = unsafe { first.Add(&HSTRING::from(word)) };
+                }
+            }
+        }
+    }
+    latest
 }
 
 /// One for each of the languages that has a dictionary.

@@ -31,16 +31,27 @@ pub struct Paragraph {
     pub body_x: f32,
     /// Parts of the body, in its own offsets.
     pub dimmed: Vec<Range<usize>>,
-    /// The words of hashtags and the titles of links, in the body's offsets.
-    underlined: Vec<(Range<usize>, bool)>,
-    /// The misspelled words, and where they are.
-    errors: (Vec<Range<usize>>, Vec<Rect>),
+    underlined: Vec<Underlined>,
+    errors: Errors,
     baseline: f32,
     pub line_height: f32,
     pub caret_height: f32,
     text_height: f32,
     /// With the space below it.
     pub height: f32,
+}
+
+/// The word of a hashtag or the title of a link, in the body's offsets.
+struct Underlined {
+    range: Range<usize>,
+    is_link: bool,
+}
+
+/// The misspelled words of the latest request, and where they are.
+#[derive(Default)]
+struct Errors {
+    words: Vec<Range<usize>>,
+    rects: Vec<Rect>,
 }
 
 struct Marker {
@@ -88,8 +99,9 @@ impl Paragraph {
             body.set_font_weight(..line.body, FontWeight::NORMAL);
             dimmed.push(0..line.body);
         }
+        let in_body = |range: Range<usize>| range.start - body_start..range.end - body_start;
         for (range, style) in line.spans {
-            let range = range.start - body_start..range.end - body_start;
+            let range = in_body(range);
             match style {
                 Style::Bold => body.set_font_weight(range, FontWeight::BOLD),
                 Style::Symbol => {
@@ -100,15 +112,21 @@ impl Paragraph {
         }
         let mut underlined = Vec::new();
         for tag in line.tags {
-            let tag = tag.start - body_start..tag.end - body_start;
+            let tag = in_body(tag);
             dimmed.push(tag.start..tag.start + 1);
-            underlined.push((tag.start + 1..tag.end, false));
+            underlined.push(Underlined {
+                range: tag.start + 1..tag.end,
+                is_link: false,
+            });
         }
         for link in line.links {
-            let link = link.start - body_start..link.end - body_start;
+            let link = in_body(link);
             dimmed.push(link.start - 2..link.start);
             dimmed.push(link.end..link.end + 2);
-            underlined.push((link, true));
+            underlined.push(Underlined {
+                range: link,
+                is_link: true,
+            });
         }
         let done = matches!(line.block, Block::Task(task) if task.done);
         if done && !body.text().is_empty() {
@@ -124,7 +142,7 @@ impl Paragraph {
             body_x,
             dimmed,
             underlined,
-            errors: Default::default(),
+            errors: Errors::default(),
             baseline: face.baseline,
             line_height: face.line_height,
             caret_height: (face.size * 4.0 / 3.0).round(),
@@ -144,7 +162,7 @@ impl Paragraph {
             body_x: 0.0,
             dimmed: Vec::new(),
             underlined: Vec::new(),
-            errors: Default::default(),
+            errors: Errors::default(),
             baseline: face.baseline,
             line_height: face.line_height,
             caret_height: (face.size * 4.0 / 3.0).round(),
@@ -166,15 +184,17 @@ impl Paragraph {
     /// Where to draw thin lines, each 1 DIP high, and for a link the title that it leads to.
     pub fn underlines(&self) -> impl Iterator<Item = (Rect, Option<&str>)> {
         const BELOW_BASELINE: f32 = 5.0;
-        self.underlined.iter().flat_map(move |(range, is_link)| {
-            let title = is_link.then(|| &self.body.text()[range.clone()]);
-            let rects = self.body.range_bounds(range.clone()).into_iter();
-            rects.map(move |rect| {
-                let y = rect.top + self.baseline + BELOW_BASELINE;
-                let line = Rect::from_xywh(self.body_x + rect.left, y, rect.width(), 1.0);
-                (line, title)
+        self.underlined
+            .iter()
+            .flat_map(move |Underlined { range, is_link }| {
+                let title = is_link.then(|| &self.body.text()[range.clone()]);
+                let rects = self.body.range_bounds(range.clone()).into_iter();
+                rects.map(move |rect| {
+                    let y = rect.top + self.baseline + BELOW_BASELINE;
+                    let line = Rect::from_xywh(self.body_x + rect.left, y, rect.width(), 1.0);
+                    (line, title)
+                })
             })
-        })
     }
 
     pub fn checkbox(&self) -> Option<Checkbox> {
@@ -252,17 +272,21 @@ impl Paragraph {
         rects
     }
 
-    /// The rectangles of all `errors`, down to the baseline of each. They are kept, because most keys change only one line.
+    /// The rectangles of all `errors`, down to the baseline of each. They are kept, because most
+    /// keys change only one line.
     pub fn error_rects(&mut self, errors: &[Range<usize>]) -> &[Rect] {
-        if self.errors.0 != errors {
+        if self.errors.words != errors {
             let rects = errors.iter().flat_map(|error| self.rects(error.clone()));
             let rects = rects.map(|rect| Rect {
                 bottom: rect.top + self.baseline,
                 ..rect
             });
-            self.errors = (errors.to_vec(), rects.collect());
+            self.errors = Errors {
+                words: errors.to_vec(),
+                rects: rects.collect(),
+            };
         }
-        &self.errors.1
+        &self.errors.rects
     }
 
     /// A y in the visual line below the one at `top`. `None` below the last one.

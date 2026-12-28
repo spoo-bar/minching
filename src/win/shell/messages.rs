@@ -25,6 +25,17 @@ pub(super) fn is_down(key: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(key.0.into()) < 0 }
 }
 
+/// What a key does together with Alt.
+fn alt_key_command(key: WPARAM) -> Option<Command> {
+    match VIRTUAL_KEY(key.0 as u16) {
+        VK_LEFT => Some(Command::Previous),
+        VK_UP => Some(Command::Day { later: false }),
+        VK_DOWN => Some(Command::Day { later: true }),
+        _ => None,
+    }
+}
+
+/// What a key does alone, or together with Ctrl or Shift.
 fn key_command(key: WPARAM) -> Option<Command> {
     // Ctrl with Alt is AltGr, which types characters.
     if is_down(VK_MENU) {
@@ -56,7 +67,7 @@ fn key_command(key: WPARAM) -> Option<Command> {
         (VK_DELETE, false, false) => Command::Act(Action::Delete(Motion::Right)),
         (VK_DELETE, true, false) => Command::Act(Action::Delete(Motion::WordRight)),
         (VK_DELETE, false, true) | (VK_X, true, false) => Command::Cut,
-        (VK_INSERT, true, false) | (VK_C, true, false) => Command::Copy,
+        (VK_INSERT | VK_C, true, false) => Command::Copy,
         (VK_INSERT, false, true) | (VK_V, true, false) => Command::Paste,
         (VK_K, true, false) => Command::Search,
         (VK_D, true, false) => Command::Today,
@@ -86,18 +97,7 @@ impl Shell {
             }
             WM_DPICHANGED => self.dpi_changed(lparam),
             WM_SETFOCUS | WM_KILLFOCUS => {
-                self.high_surrogate.set(None);
-                self.with(|app| {
-                    app.focused = message == WM_SETFOCUS;
-                    if app.focused {
-                        // For folders where Windows reports no changes, such as some network
-                        // drives.
-                        app.look();
-                    }
-                    app.redraw();
-                });
-                // This message is sent, not posted, so the main loop does not notice it.
-                self.wake();
+                self.focus_changed(message == WM_SETFOCUS);
                 return None;
             }
 
@@ -106,12 +106,9 @@ impl Shell {
             }
             WM_CHAR => self.on_char(wparam.0 as u16),
             // Alt with another key. Ctrl with Alt is AltGr, which types characters.
-            WM_SYSKEYDOWN if !is_down(VK_CONTROL) => match VIRTUAL_KEY(wparam.0 as u16) {
-                VK_LEFT => self.queue(Command::Previous),
-                VK_UP => self.queue(Command::Day { later: false }),
-                VK_DOWN => self.queue(Command::Day { later: true }),
-                _ => return None,
-            },
+            WM_SYSKEYDOWN if !is_down(VK_CONTROL) => {
+                self.queue(alt_key_command(wparam)?);
+            }
             // Alt on its own opens a menu, which this window does not have. Windows would still
             // wait for a menu key and swallow the next one.
             WM_SYSCOMMAND if wparam.0 as u32 & 0xFFF0 == SC_KEYMENU && lparam.0 == 0 => {}
@@ -128,13 +125,8 @@ impl Shell {
             WM_MOUSELEAVE => self.on_leave(CLIENT),
             WM_NCMOUSELEAVE => self.on_leave(TME_NONCLIENT),
             WM_NCMOUSEMOVE => {
-                self.track_leave(TME_NONCLIENT);
                 let button = frame::button_for(wparam);
-                self.with(|app| {
-                    if app.mouse_moved(frame::point(lparam)) {
-                        app.hover(button);
-                    }
-                });
+                self.on_frame_mouse_move(button, lparam);
                 button?;
             }
             // Windows would draw its own old buttons if it saw these.
@@ -154,23 +146,8 @@ impl Shell {
             WM_FOLDER_CHANGED => {
                 self.with(|app| app.folder_changed());
             }
-            WM_LIBRARY => {
-                let count = self.with(App::take_library).flatten();
-                if let (Some(count), Some(trace)) = (count, &self.trace) {
-                    trace.line(format_args!("library {count}"));
-                }
-                if self.is_main
-                    && let Some(notes) = self.with(|app| app.recent_notes()).flatten()
-                {
-                    self.jump.show(notes);
-                }
-            }
-            WM_SPELLING => {
-                let words = self.with(App::take_spelling).flatten();
-                if let (Some(words), Some(trace)) = (words, &self.trace) {
-                    trace.line(format_args!("misspelled {}", words.join("|")));
-                }
-            }
+            WM_LIBRARY => self.library_read(),
+            WM_SPELLING => self.spelling_checked(),
             // By key, the point is -1.
             WM_CONTEXTMENU if lparam.0 == -1 => self.queue(Command::TextMenu(None)),
             WM_CONTEXTMENU => {
@@ -198,12 +175,7 @@ impl Shell {
                 NIN_SELECT | NIN_KEYSELECT => self.queue(Command::ComeForward),
                 _ => {}
             },
-            _ if message == self.messages.taskbar && self.is_main => {
-                let added = self.tray.borrow().as_ref().map(Tray::add);
-                if added.is_none() && self.is_ready.get() {
-                    self.tray.replace(Tray::new(self.hwnd));
-                }
-            }
+            _ if message == self.messages.taskbar && self.is_main => self.taskbar_restarted(),
 
             WM_CLOSE => self.queue(Command::Close),
             WM_QUERYENDSESSION => {
@@ -219,18 +191,7 @@ impl Shell {
                     self.queue(Command::Quit { ask: false });
                 }
             }
-            WM_DESTROY => {
-                if let Some(input) = self.text_input() {
-                    input.close();
-                }
-                if let Ok(mut painter) = self.painter.try_borrow_mut() {
-                    *painter = None;
-                }
-                self.tray.replace(None);
-                if self.is_main {
-                    unsafe { PostQuitMessage(0) };
-                }
-            }
+            WM_DESTROY => self.destroyed(),
             _ if message == self.messages.activate && self.is_main => {
                 self.queue(Command::ComeForward);
             }
@@ -240,6 +201,61 @@ impl Shell {
             _ => return None,
         }
         Some(0)
+    }
+
+    fn focus_changed(&self, focused: bool) {
+        self.high_surrogate.set(None);
+        self.with(|app| {
+            app.focused = focused;
+            if focused {
+                // For folders where Windows reports no changes, such as some network drives.
+                app.look();
+            }
+            app.redraw();
+        });
+        // This message is sent, not posted, so the main loop does not notice it.
+        self.wake();
+    }
+
+    fn library_read(&self) {
+        let count = self.with(App::take_library).flatten();
+        if let (Some(count), Some(trace)) = (count, &self.trace) {
+            trace.line(format_args!("library {count}"));
+        }
+        if self.is_main
+            && let Some(notes) = self.with(|app| app.recent_notes()).flatten()
+        {
+            self.jump.show(notes);
+        }
+    }
+
+    fn spelling_checked(&self) {
+        let words = self.with(App::take_spelling).flatten();
+        if let (Some(words), Some(trace)) = (words, &self.trace) {
+            trace.line(format_args!("misspelled {}", words.join("|")));
+        }
+    }
+
+    /// The new taskbar does not have the icon yet.
+    fn taskbar_restarted(&self) {
+        let added = self.tray.borrow().as_ref().map(Tray::add);
+        if added.is_none() && self.is_ready.get() {
+            self.tray.replace(Tray::new(self.hwnd));
+        }
+    }
+
+    /// Lets go of everything that needs the window.
+    fn destroyed(&self) {
+        if let Some(input) = self.text_input() {
+            input.close();
+        }
+        if let Ok(mut painter) = self.painter.try_borrow_mut() {
+            *painter = None;
+        }
+        self.tray.replace(None);
+        if self.is_main {
+            unsafe { PostQuitMessage(0) };
+        }
     }
 
     fn on_char(&self, unit: u16) {

@@ -1,3 +1,6 @@
+//! The app on Windows. [`Minchu`] owns the windows, and each of them has a `Shell`, which receives
+//! its messages, and in that an `App`, which holds the note.
+
 mod app;
 mod frame;
 mod jump;
@@ -94,7 +97,7 @@ impl Minchu {
         let is_portable = options.state_dir.is_some();
         let state_dir = match options.state_dir {
             // The jump list starts Minchu in another folder.
-            Some(dir) => std::path::absolute(&dir).unwrap_or(dir),
+            Some(dir) => absolute(dir),
             None => system::known_folder(&FOLDERID_LocalAppData)?.join("Minchu"),
         };
         if options.quit {
@@ -106,25 +109,25 @@ impl Minchu {
         // A request says itself what comes to the front.
         let comes_forward = !is_hidden && options.request.is_none();
         let Some(instance) = SingleInstance::claim(&state_dir, comes_forward) else {
-            if let Some(mut request) = options.request {
-                if let Request::File(file) = &mut request {
+            if let Some(request) = options.request {
+                let request = match request {
                     // The other process may be in a different folder.
-                    *file = std::path::absolute(&file).unwrap_or(file.clone());
-                }
+                    Request::File(file) => Request::File(absolute(file)),
+                    request => request,
+                };
                 SingleInstance::hand_over(&state_dir, &request);
             }
             return Ok(None);
         };
-        let notes_dir = options.notes_dir;
-        let notes_dir = notes_dir.map(|dir| std::path::absolute(&dir).unwrap_or(dir));
+        let notes_dir = options.notes_dir.map(absolute);
         let mut jump_options = String::new();
         if is_portable {
-            jump_options += &format!("--state-dir {} ", jump::quoted(&state_dir));
+            jump_options.push_str(&format!("--state-dir {} ", jump::quoted(&state_dir)));
             // Otherwise this copy would change the jump list of the usual one.
             instance.use_own_taskbar_icon();
         }
         if let Some(dir) = &notes_dir {
-            jump_options += &format!("--notes-dir {} ", jump::quoted(dir));
+            jump_options.push_str(&format!("--notes-dir {} ", jump::quoted(dir)));
         }
         // These two take the longest, so they run beside everything else.
         let graphics = Rc::new(Graphics::start());
@@ -199,31 +202,23 @@ impl Minchu {
     }
 
     fn open_quick_note(&self) -> Result<(Window, Rc<Shell>)> {
-        let (window, connect) = open_window("Quick note")?;
+        let (window, shell) = self.open_shell("Quick note", Opens::QuickNote)?;
+        frame::prepare(shell.hwnd())?;
+        Ok((window, shell))
+    }
+
+    /// Makes one more window that is still hidden.
+    fn open_shell(&self, title: &str, opens: Opens) -> Result<(Window, Rc<Shell>)> {
+        let (window, connect) = open_window(title)?;
         let hwnd = HWND(window.hwnd());
-        let shell = Shell::new(
-            hwnd,
-            Opens::QuickNote,
-            self.fonts.clone(),
-            self.shared.clone(),
-        )?;
+        let shell = Shell::new(hwnd, opens, self.fonts.clone(), self.shared.clone())?;
         let shell = Rc::new(shell);
         connect(&shell);
-        frame::prepare(hwnd)?;
         Ok((window, shell))
     }
 
     fn open_note(&self, new: NewWindow) -> Result<()> {
-        let (window, connect) = open_window("Minchu")?;
-        let hwnd = HWND(window.hwnd());
-        let shell = Shell::new(
-            hwnd,
-            Opens::Note(new),
-            self.fonts.clone(),
-            self.shared.clone(),
-        )?;
-        let shell = Rc::new(shell);
-        connect(&shell);
+        let (window, shell) = self.open_shell("Minchu", Opens::Note(new))?;
         shell.show()?;
         shell.come_forward();
         self.shared.windows.add(&shell);
@@ -296,6 +291,11 @@ impl Minchu {
     pub fn undo(&self) {
         self.shell.queue(Command::Act(Action::Undo));
     }
+}
+
+/// The same path in full, whatever the current folder is later.
+fn absolute(path: PathBuf) -> PathBuf {
+    std::path::absolute(&path).unwrap_or(path)
 }
 
 /// Makes a hidden window, and a function that connects it to its shell.
