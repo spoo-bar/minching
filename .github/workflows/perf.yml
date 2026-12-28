@@ -32,6 +32,8 @@ jobs:
         with:
           fetch-depth: 0
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: cargo build --locked --release
       - uses: actions/upload-artifact@v7
         with:
@@ -40,7 +42,8 @@ jobs:
             target/release/minchu.exe
             target/release/minchu-perf.exe
 
-      - name: Build the baseline
+      - name: Choose the baseline
+        id: baseline
         run: |
           last_release=$(git describe --tags --match 'v*' --abbrev=0 HEAD^ 2>/dev/null || true)
           branch_point=$(git merge-base origin/main HEAD)
@@ -49,28 +52,43 @@ jobs:
             commit=$(git rev-parse "$name^{commit}")
             if [ "$commit" != "$(git rev-parse HEAD)" ] && git cat-file -e "$commit:Cargo.toml" 2>/dev/null; then
               printf 'Compared with %s\n\n' "$(git log -1 --format='%h%d %s' "$commit")" >> "$GITHUB_STEP_SUMMARY"
-              git worktree add --detach ../baseline "$commit"
-              cd ../baseline
-              app=$(grep -m1 '^name = ' Cargo.toml | cut -d'"' -f2)
-              cargo build --locked --release --bin "$app"
-              cp "target/release/$app.exe" ../baseline.exe
+              echo "commit=$commit" >> "$GITHUB_OUTPUT"
+              echo "key=baseline-$commit-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
               exit
             fi
           done
           printf 'No baseline, because no earlier commit has an app to compare with.\n\n' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/cache@v6
+        id: built
+        if: steps.baseline.outputs.commit
+        with:
+          path: baseline.exe
+          key: ${{ steps.baseline.outputs.key }}
+      - name: Build the baseline
+        if: steps.baseline.outputs.commit && steps.built.outputs.cache-hit != 'true'
+        env:
+          COMMIT: ${{ steps.baseline.outputs.commit }}
+        run: |
+          git worktree add --detach ../baseline "$COMMIT"
+          cd ../baseline
+          app=$(grep -m1 '^name = ' Cargo.toml | cut -d'"' -f2)
+          cargo build --locked --release --bin "$app"
+          cp "target/release/$app.exe" "$GITHUB_WORKSPACE/baseline.exe"
       - name: Measure
         run: |
-          baseline=../baseline.exe
+          baseline=./baseline.exe
           args=()
           if [ -f "$baseline" ]; then args=(--baseline "$baseline"); fi
           target/release/minchu-perf.exe "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Install the Notepad of Windows 11
+        if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
         continue-on-error: true
         timeout-minutes: 5
         shell: pwsh
         run: winget install --id 9MSMLRH6LZF3 --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity
       - name: Compare with Notepad
+        if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
         continue-on-error: true
         timeout-minutes: 10
         run: |
