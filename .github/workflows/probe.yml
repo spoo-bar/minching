@@ -1,0 +1,28 @@
+name: Probe
+on:
+  push:
+    branches: [claude/awesome-goodall-4nb06e]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --no-run --test tsf
+      - shell: pwsh
+        run: |
+          $exe = (Get-ChildItem target\debug\deps\tsf-*.exe)[0].FullName
+          $bad = 0
+          foreach ($i in 1..15) { & $exe --test-threads=1 *> out.txt; if ($LASTEXITCODE) { $bad++; "run $i exit $LASTEXITCODE"; Get-Content out.txt -Tail 4 } }
+          "CRASHES $bad of 15"
+          $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
+          Test-Path $cdb
+          $env:_NT_SYMBOL_PATH = "$pwd\target\debug\deps;srv*C:\symbols*https://msdl.microsoft.com/download/symbols"
+          foreach ($i in 1..6) {
+            & $cdb -g -G -c ".exr -1;r;kn 50;~*kn 25;q" $exe --test-threads=1 > cdb.txt 2>&1
+            if (Select-String -Quiet 'c0000005' cdb.txt) { Get-Content cdb.txt -Tail 400; break }
+          }
+          exit 0

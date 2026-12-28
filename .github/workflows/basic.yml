@@ -32,24 +32,48 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
 
+  # The app tests take as long as all others together, so they have a machine of their own.
   test:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [app, others]
     runs-on: windows-latest
     timeout-minutes: 30
     env:
+      # Enough for a backtrace, and much less to write than everything a debugger can use.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
       MINCHU_SCREENSHOTS: ${{ github.workspace }}\screenshots
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked --no-run
+        with:
+          # Otherwise one failed test on main leaves every new branch to compile the dependencies.
+          cache-on-failure: true
+      - name: Choose the tests
+        run: |
+          if [ "${{ matrix.part }}" = app ]; then
+            targets='--test app'
+          else
+            # Everything in the tests folder besides app, so that a new file is not forgotten.
+            targets="--lib --bins $(ls tests | sed 's/\.rs$//' | grep -vx app | sed 's/^/--test /' | xargs)"
+          fi
+          echo "Tests: $targets"
+          echo "TARGETS=$targets" >> "$GITHUB_ENV"
+      - run: cargo test --locked --no-run $TARGETS
       - run: |
           mkdir -p screenshots
-          cargo test --locked --no-fail-fast -- --test-threads=1
+          cargo test --locked --no-fail-fast $TARGETS -- --test-threads=1
+      - run: cargo test --locked --doc
+        if: matrix.part == 'others'
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && matrix.part == 'app'
         with:
           name: screenshots
           path: screenshots
