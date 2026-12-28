@@ -147,7 +147,6 @@ fn a_move_to_a_sharper_monitor_brings_no_title_bar() {
         right: 940,
         bottom: 640,
     };
-    // 144 dots per inch in both directions, as at 150%.
     let dpi = WPARAM(144 << 16 | 144);
     let mut outer = RECT::default();
     let mut client = POINT::default();
@@ -342,7 +341,7 @@ impl ITfEditSession_Impl for EditSession_Impl {
 
 #[implement(ITfCompositionSink, Agile = false)]
 struct CompositionSink(Rc<Cell<bool>>);
-// SAFETY: as above.
+// SAFETY: these tests use COM on one thread only.
 unsafe impl Send for CompositionSink {}
 unsafe impl Sync for CompositionSink {}
 

@@ -19,19 +19,20 @@ use windows_canvas::{
 };
 use windows_text::{FontWeight, TextFormat, TextLayout};
 
-/// Fluent's radius for controls inside a window.
 const CORNER: f32 = 4.0;
-/// Windows shows every Close button like this under the mouse, in both modes.
 const CLOSE_FILL: Rgb = Rgb(0xC4, 0x2B, 0x1C);
 const CLOSE_INK: Rgb = Rgb(0xFF, 0xFF, 0xFF);
 const PARAGRAPH_GAP: f32 = 14.0;
-/// Between a key and what it does, and between that and the next key.
 const AFTER_KEY: f32 = 7.0;
 const BETWEEN: f32 = 14.0;
 const GENERAL_KEYS: [(&str, &str); 2] = [("Ctrl K", "Find or create"), ("Ctrl D", "Today")];
 
-/// The wave below misspelled words, with the colour and scale that it was made for.
 type Wave = ((Rgb, f32), Bitmap);
+
+pub enum Presented {
+    OnScreen,
+    DeviceLost,
+}
 
 pub struct Painter {
     chain: SwapChain,
@@ -46,7 +47,6 @@ impl Painter {
         // SAFETY: the shell drops its painter when the window is destroyed.
         let mut chain =
             unsafe { device.create_swap_chain_for_hwnd(hwnd.0, width.max(1), height.max(1))? };
-        // Otherwise Alt+Enter switches to exclusive full screen, which is meant for games.
         let factory: IDXGIFactory = device.dxgi_factory().cast()?;
         unsafe { factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER)? };
         let dpi = frame::scale(hwnd) * 96.0;
@@ -67,8 +67,7 @@ impl Painter {
         Ok(self)
     }
 
-    /// Draws and presents one frame. `false` means the graphics device was lost.
-    pub fn draw(&mut self, app: &mut App) -> Result<bool> {
+    pub fn draw(&mut self, app: &mut App) -> Result<Presented> {
         let session = self.chain.begin_draw()?;
         let canvas = Canvas {
             session: &session,
@@ -84,7 +83,11 @@ impl Painter {
         }
         canvas.footer(app, opacity);
         drop(session);
-        self.chain.present()
+        Ok(if self.chain.present()? {
+            Presented::OnScreen
+        } else {
+            Presented::DeviceLost
+        })
     }
 }
 
@@ -95,7 +98,6 @@ fn color(Rgb(r, g, b): Rgb, opacity: f32) -> ColorF {
     }
 }
 
-/// A wave as wide as the text column, in premultiplied BGRA, with its size in pixels.
 fn wave_pixels(Rgb(red, green, blue): Rgb, scale: f32) -> (Vec<u8>, u32, u32) {
     const WIDTH: f32 = 640.0;
     const HEIGHT: f32 = 4.0;
@@ -108,7 +110,6 @@ fn wave_pixels(Rgb(red, green, blue): Rgb, scale: f32) -> (Vec<u8>, u32, u32) {
     for row in 0..height {
         for column in 0..width {
             let (x, y) = ((column as f32 + 0.5) / scale, (row as f32 + 0.5) / scale);
-            // It goes up and down by 2 at 45 degrees.
             let line = 1.0 + (x % 4.0 - 2.0).abs();
             let distance = (y - line).abs() * std::f32::consts::FRAC_1_SQRT_2;
             let covered = ((STROKE / 2.0 - distance) * scale + 0.5).clamp(0.0, 1.0);
@@ -119,7 +120,6 @@ fn wave_pixels(Rgb(red, green, blue): Rgb, scale: f32) -> (Vec<u8>, u32, u32) {
     (pixels, width, height)
 }
 
-/// A title that leaves room for the rest of the footer.
 fn shorten(title: &str) -> String {
     const LONGEST: usize = 40;
     if title.chars().count() <= LONGEST {
@@ -220,7 +220,6 @@ impl Canvas<'_> {
         Ok(())
     }
 
-    /// Marks misspelled words. A picture of the wave is much faster to draw than its many lines.
     fn waves(&self, words: &[Rect], palette: Palette) -> Result<()> {
         let mut wave = self.wave.borrow_mut();
         let key = (palette.accent, self.scale);
@@ -309,7 +308,6 @@ impl Canvas<'_> {
                 x: area.left + x,
                 y: area.top + y,
             };
-            // The accent has enough contrast with the page, so the page's colour is readable on it.
             let tick = self.paint(palette.page, 1.0);
             let corner = point(8.5, 13.5);
             self.session.draw_line(point(5.0, 10.0), corner, tick, 1.5);
@@ -452,8 +450,6 @@ impl Canvas<'_> {
         }
     }
 
-    /// Shows what keys do, on one line that starts where `place` puts a line of that width.
-    /// Returns where it ends.
     fn keys(
         &self,
         keys: &[(&str, &str)],
@@ -489,8 +485,6 @@ impl Canvas<'_> {
         at.x - BETWEEN
     }
 
-    /// Shows keys at the right end of the footer. Leaves out the last ones that do not fit after
-    /// `end`, where the left part ends.
     fn keys_at_right(
         &self,
         keys: &[(&str, &str)],
@@ -585,9 +579,9 @@ impl Canvas<'_> {
             .fill_rect(&behind, self.paint(palette.page, opacity));
         let ink = self.paint(ink, opacity);
         let font = &app.view().fonts().footer;
-        // Rounded up, because a label measured to fit exactly could still be cut short.
+        const ROUNDING_SLACK: f32 = 1.0;
         let room = Rect {
-            right: rect.right.ceil() + 1.0,
+            right: rect.right.ceil() + ROUNDING_SLACK,
             ..rect
         };
         self.session.draw_text(&label, font, &room, ink);

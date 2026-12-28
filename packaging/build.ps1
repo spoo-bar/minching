@@ -1,9 +1,3 @@
-# Builds everything that is published, from the release build, into dist: Minchu-Setup.exe,
-# Minchu.msix for the Microsoft Store, the winget manifest and the Chocolatey package.
-# Needs Inno Setup 6, the Windows SDK and Chocolatey. Run `cargo build --locked --release` first.
-#
-# The three MSIX_* variables are the identity that Partner Center gives the app. Without them
-# the package gets a development identity, which the Store rejects.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 Set-Location (Split-Path $PSScriptRoot)
@@ -41,12 +35,10 @@ $manifest = (Get-Content -Raw packaging\msix\AppxManifest.xml).
     Replace('@VERSION@', $storeVersion)
 Set-Content "$layout\AppxManifest.xml" $manifest -Encoding utf8
 
-# resources.pri lets Windows pick the logo that fits the size and scale.
 & "$tools\makepri.exe" createconfig /cf target\priconfig.xml /dq en-US /o
 & "$tools\makepri.exe" new /pr $layout /cf target\priconfig.xml /mn "$layout\AppxManifest.xml" /of "$layout\resources.pri" /o
 & "$tools\makeappx.exe" pack /d $layout /p dist\Minchu.msix /o
 
-# winget and Chocolatey download the installer from the release of this version and check its hash.
 $url = "https://github.com/spoo-bar/minchu/releases/download/v$version/Minchu-Setup.exe"
 $hash = (Get-FileHash dist\Minchu-Setup.exe -Algorithm SHA256).Hash
 

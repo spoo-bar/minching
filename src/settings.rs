@@ -3,9 +3,8 @@ use crate::store::{is_missing, read_patiently, replace_file};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// A window rectangle in the workspace coordinates of `GetWindowPlacement`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Placement {
+pub struct WorkspacePlacement {
     pub left: i32,
     pub top: i32,
     pub right: i32,
@@ -15,19 +14,14 @@ pub struct Placement {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
-    /// `None` means `Documents\Notes`.
     pub notes_dir: Option<PathBuf>,
-    pub placement: Option<Placement>,
-    /// The file name of the note that was open last.
+    pub placement: Option<WorkspacePlacement>,
     pub last_note: Option<String>,
     pub quick_note: QuickNoteKeys,
-    /// `None` until Minchu has set it up for the first time.
     pub start_with_windows: Option<bool>,
-    /// The user was told that Minchu goes on running in the tray.
     pub knows_tray: bool,
 }
 
-/// What opens a quick note from any app. `None` turns it off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QuickNoteKeys(pub Option<Shortcut>);
 
@@ -38,10 +32,6 @@ impl Default for QuickNoteKeys {
 }
 
 impl Settings {
-    /// A missing or damaged file, or a damaged line, falls back to the default.
-    ///
-    /// Fails when the file cannot be read now, because the defaults would open the wrong folder
-    /// and then overwrite the right one.
     pub fn load(path: &Path) -> io::Result<Self> {
         let contents = match read_patiently(path) {
             Err(error) if !is_missing(&error) => return Err(error),
@@ -92,7 +82,7 @@ impl Settings {
                 writeln!(file, "knows_tray=true")?;
             }
             if let Some(placement) = self.placement {
-                let Placement {
+                let WorkspacePlacement {
                     left,
                     top,
                     right,
@@ -106,12 +96,12 @@ impl Settings {
     }
 }
 
-fn parse_placement(value: &str) -> Option<Placement> {
+fn parse_placement(value: &str) -> Option<WorkspacePlacement> {
     let fields: Vec<_> = value.split(',').collect();
     let [left, top, right, bottom, maximized] = fields[..] else {
         return None;
     };
-    let placement = Placement {
+    let placement = WorkspacePlacement {
         left: left.parse().ok()?,
         top: top.parse().ok()?,
         right: right.parse().ok()?,
@@ -127,7 +117,7 @@ mod tests {
     use std::fs;
     use tempfile::tempdir;
 
-    const PLACEMENT: Placement = Placement {
+    const PLACEMENT: WorkspacePlacement = WorkspacePlacement {
         left: -1200,
         top: 40,
         right: 0,

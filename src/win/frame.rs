@@ -1,8 +1,5 @@
-//! The window frame without a title bar: its borders, the caption buttons and hit testing.
-//! Buttons are measured in DIPs, everything Windows asks about in physical pixels.
-
 use super::app::Control;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::OnceLock;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
@@ -20,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::Result;
 use windows_canvas::{Rect, Vector2};
 
-use crate::settings::Placement;
+use crate::settings::WorkspacePlacement;
 
 pub const BUTTON: Vector2 = Vector2 { x: 46.0, y: 32.0 };
 pub const BUTTONS: [Control; 3] = [Control::Minimize, Control::Maximize, Control::Close];
@@ -33,7 +30,6 @@ pub fn scale(hwnd: HWND) -> f32 {
     unsafe { GetDpiForWindow(hwnd) as f32 / 96.0 }
 }
 
-/// The client area in physical pixels.
 pub fn client_size(hwnd: HWND) -> (u32, u32) {
     let mut rect = RECT::default();
     let _ = unsafe { GetClientRect(hwnd, &mut rect) };
@@ -50,7 +46,7 @@ pub fn contains(rect: Rect, point: Vector2) -> bool {
     (rect.left..rect.right).contains(&point.x) && (rect.top..rect.bottom).contains(&point.y)
 }
 
-/// Splits a mouse message's position. Coordinates are negative on monitors left of the main one.
+/// Coordinates are negative on monitors left of the main one.
 pub fn point(lparam: LPARAM) -> POINT {
     POINT {
         x: i32::from(lparam.0 as i16),
@@ -79,7 +75,6 @@ pub fn to_screen(hwnd: HWND, rect: Rect) -> RECT {
     }
 }
 
-/// The height of the border that resizes the window, in physical pixels.
 fn border(hwnd: HWND) -> i32 {
     unsafe {
         let dpi = GetDpiForWindow(hwnd);
@@ -87,13 +82,11 @@ fn border(hwnd: HWND) -> i32 {
     }
 }
 
-/// Removes the title bar for good.
-///
 /// Windows asks for the frame's size inside other calls such as `SetWindowPos`, and
 /// windows-window does not pass on messages that arrive while it is handling another one. So
 /// this answers before windows-window sees the question.
 fn remove_title_bar(hwnd: HWND) {
-    static NEXT: AtomicIsize = AtomicIsize::new(0);
+    static ORIGINAL: OnceLock<WNDPROC> = OnceLock::new();
 
     unsafe extern "system" fn procedure(
         hwnd: HWND,
@@ -106,21 +99,20 @@ fn remove_title_bar(hwnd: HWND) {
         {
             return LRESULT(result);
         }
-        // SAFETY: NEXT holds the procedure that every window of this class started with.
         unsafe {
-            let next = std::mem::transmute::<isize, WNDPROC>(NEXT.load(Ordering::Relaxed));
-            CallWindowProcW(next, hwnd, message, wparam, lparam)
+            let original = ORIGINAL.get().copied().flatten();
+            CallWindowProcW(original, hwnd, message, wparam, lparam)
         }
     }
 
     unsafe {
-        NEXT.store(GetWindowLongPtrW(hwnd, GWLP_WNDPROC), Ordering::Relaxed);
+        ORIGINAL.get_or_init(|| {
+            std::mem::transmute::<isize, WNDPROC>(GetWindowLongPtrW(hwnd, GWLP_WNDPROC))
+        });
         SetWindowLongPtrW(hwnd, GWLP_WNDPROC, procedure as *const () as isize);
     }
 }
 
-/// Answers `WM_NCCALCSIZE`: the standard frame at the sides and bottom, which also keeps the
-/// Windows 11 corners and shadow, and no title bar.
 fn calc_size(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
     if wparam.0 == 0 {
         return None;
@@ -140,7 +132,6 @@ fn calc_size(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
     }
 }
 
-/// `has_buttons` is false for the quick note, which closes with Esc.
 pub fn hit_test(hwnd: HWND, has_buttons: bool, wparam: WPARAM, lparam: LPARAM) -> isize {
     let standard = unsafe { DefWindowProcW(hwnd, WM_NCHITTEST, wparam, lparam) }.0;
     if standard != HTCLIENT as isize {
@@ -187,15 +178,12 @@ pub fn limit_size(hwnd: HWND, lparam: LPARAM) {
     }
 }
 
-/// Takes the title bar off a window that is not shown yet.
 pub fn prepare(hwnd: HWND) -> Result<()> {
     remove_title_bar(hwnd);
-    // Windows measured the frame while the title bar was still there.
     let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
     unsafe { SetWindowPos(hwnd, None, 0, 0, 0, 0, flags) }
 }
 
-/// Puts the quick note in the middle of the screen that `beside` is on.
 pub fn place_quick(hwnd: HWND, beside: HWND) -> Result<()> {
     let near = if beside.is_invalid() { hwnd } else { beside };
     let flags = SWP_NOZORDER | SWP_NOACTIVATE;
@@ -212,8 +200,7 @@ pub fn place_quick(hwnd: HWND, beside: HWND) -> Result<()> {
     Ok(())
 }
 
-/// Shows the window where it was last time, or centred on the first launch.
-pub fn show(hwnd: HWND, placement: Option<Placement>) -> Result<()> {
+pub fn show(hwnd: HWND, placement: Option<WorkspacePlacement>) -> Result<()> {
     unsafe {
         prepare(hwnd)?;
         let Some(placement) = placement else {
@@ -250,7 +237,6 @@ pub fn show(hwnd: HWND, placement: Option<Placement>) -> Result<()> {
     }
 }
 
-/// The screen that `near` is on, without the taskbar.
 fn work_area(near: HWND) -> RECT {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
@@ -261,7 +247,6 @@ fn work_area(near: HWND) -> RECT {
     info.rcWork
 }
 
-/// A window of this size in the middle of the screen that `near` is on.
 fn centered(near: HWND, size: (f32, f32), scale: f32) -> RECT {
     let work = work_area(near);
     let width = ((size.0 * scale) as i32).min(work.right - work.left);
@@ -276,9 +261,7 @@ fn centered(near: HWND, size: (f32, f32), scale: f32) -> RECT {
     }
 }
 
-/// Where a window goes that opens beside this one: a step down and to the right, so that both can
-/// be seen. Where the screen ends, it starts again at the top left.
-pub fn placement_beside(hwnd: HWND) -> Option<Placement> {
+pub fn placement_beside(hwnd: HWND) -> Option<WorkspacePlacement> {
     let mut place = placement(hwnd)?;
     let step = (BUTTON.y * scale(hwnd)) as i32;
     let work = work_area(hwnd);
@@ -296,7 +279,7 @@ pub fn placement_beside(hwnd: HWND) -> Option<Placement> {
     Some(place)
 }
 
-pub fn placement(hwnd: HWND) -> Option<Placement> {
+pub fn placement(hwnd: HWND) -> Option<WorkspacePlacement> {
     let mut found = WINDOWPLACEMENT {
         length: size_of::<WINDOWPLACEMENT>() as u32,
         ..Default::default()
@@ -311,7 +294,7 @@ pub fn placement(hwnd: HWND) -> Option<Placement> {
         right,
         bottom,
     } = found.rcNormalPosition;
-    Some(Placement {
+    Some(WorkspacePlacement {
         left,
         top,
         right,

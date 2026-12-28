@@ -50,7 +50,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, Error, GUID, HSTRING, PCWSTR, PWSTR, Result, h, w};
 
-/// The colours Windows is set to: dark when its background colour is dark.
 pub fn appearance(settings: &UISettings) -> Result<(Mode, AccentShades)> {
     let color = |kind| {
         settings
@@ -80,26 +79,28 @@ pub fn appearance(settings: &UISettings) -> Result<(Mode, AccentShades)> {
     Ok((mode, AccentShades(shades)))
 }
 
-/// Gives the window the icon of the exe, for the taskbar and Alt+Tab.
+const APP_ICON: usize = 1;
+
 pub fn set_window_icon(window: HWND) {
     unsafe {
         let Ok(module) = GetModuleHandleW(None) else {
             return;
         };
-        // 1 is the icon's number in build.rs. The test binaries have no icon.
-        if let Ok(icon) = LoadIconW(Some(module.into()), PCWSTR(std::ptr::without_provenance(1))) {
+        if let Ok(icon) = LoadIconW(
+            Some(module.into()),
+            PCWSTR(std::ptr::without_provenance(APP_ICON)),
+        ) {
             let big = WPARAM(ICON_BIG as usize);
             SendMessageW(window, WM_SETICON, Some(big), Some(LPARAM(icon.0 as isize)));
         }
     }
 }
 
-/// The icon of the exe at the size that the tray uses. The test binaries get a general one.
 pub fn small_icon() -> HICON {
     unsafe {
         let own = GetModuleHandleW(None).ok().and_then(|module| {
             let (width, height) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-            let name = PCWSTR(std::ptr::without_provenance(1));
+            let name = PCWSTR(std::ptr::without_provenance(APP_ICON));
             let shared = LR_SHARED;
             LoadImageW(Some(module.into()), name, IMAGE_ICON, width, height, shared).ok()
         });
@@ -110,7 +111,6 @@ pub fn small_icon() -> HICON {
     }
 }
 
-/// Lets Windows start Minchu without a window when the user signs in, or stops that.
 pub fn start_with_windows(start: bool) -> Result<()> {
     const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
     const NAME: PCWSTR = w!("Minchu");
@@ -133,8 +133,6 @@ pub fn start_with_windows(start: bool) -> Result<()> {
     }
 }
 
-/// Offers Minchu for Markdown files. Which app a double click opens is for the user to choose.
-/// The uninstaller in packaging/installer/minchu.iss removes all of this.
 pub fn register_markdown() -> Result<()> {
     let exe = std::env::current_exe()?.display().to_string();
     let command = format!("\"{exe}\" \"%1\"");
@@ -142,9 +140,9 @@ pub fn register_markdown() -> Result<()> {
     let open = format!("{class}\\shell\\open\\command");
     // Windows remembers the name of an exe that it has shown before, so the name is here as well.
     let names = format!("{class}\\Application");
-    if user_value(&open, "").as_deref() == Some(&*command)
-        && user_value(&names, "ApplicationName").is_some()
-    {
+    let is_registered = user_value(&open, "").as_deref() == Some(&*command)
+        && user_value(&names, "ApplicationName").is_some();
+    if is_registered {
         return Ok(());
     }
     let app = "Software\\Minchu\\Capabilities";
@@ -163,11 +161,11 @@ pub fn register_markdown() -> Result<()> {
         ),
         (&*types, ".md", "Minchu.md"),
         ("Software\\RegisteredApplications", "Minchu", app),
-        // Last, because it says that the rest is there.
-        (&*open, "", &*command),
     ] {
         set_user_value(key, name, value)?;
     }
+    let registered_marker = &open;
+    set_user_value(registered_marker, "", &command)?;
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
     Ok(())
 }
@@ -194,7 +192,6 @@ fn user_value(key: &str, name: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&text[..end]))
 }
 
-/// Whether the user wants misspelled words to be marked, from the typing settings of Windows.
 pub fn wants_spelling() -> bool {
     let mut value = 1u32;
     let mut size = size_of_val(&value) as u32;
@@ -224,7 +221,6 @@ fn set_user_value(key: &str, name: &str, value: &str) -> Result<()> {
     unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &key, &name, REG_SZ.0, data, size) }.ok()
 }
 
-/// What Minchu is started for, by Windows or from the jump list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     File(PathBuf),
@@ -232,7 +228,6 @@ pub enum Request {
     QuickNote,
 }
 
-/// These mark a `Request` in `WM_COPYDATA`, which any program can send.
 const PATH_DATA: usize = 0x4D69_6E63;
 const TODAY_DATA: usize = PATH_DATA + 1;
 const QUICK_NOTE_DATA: usize = PATH_DATA + 2;
@@ -263,7 +258,6 @@ pub fn known_folder(id: &GUID) -> Result<PathBuf> {
     unsafe { SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None) }.map(take_path)
 }
 
-/// Turns a path that the shell allocated into an owned one.
 fn take_path(path: PWSTR) -> PathBuf {
     unsafe {
         let owned = OsString::from_wide(path.as_wide()).into();
@@ -272,7 +266,6 @@ fn take_path(path: PWSTR) -> PathBuf {
     }
 }
 
-/// Asks for a folder. `None` when the dialog was cancelled.
 pub fn pick_folder(owner: HWND) -> Option<PathBuf> {
     unsafe {
         let dialog: IFileOpenDialog =
@@ -287,8 +280,6 @@ pub fn pick_folder(owner: HWND) -> Option<PathBuf> {
     }
 }
 
-/// Moves a file to the Recycle Bin. Where there is none, for example on a network drive, Windows
-/// asks before it deletes the file for good.
 pub fn recycle(owner: HWND, path: &Path) -> Result<()> {
     unsafe {
         let operation: IFileOperation =
@@ -320,9 +311,7 @@ pub fn show_start_error(error: &Error) {
     unsafe { MessageBoxW(None, &text, w!("Minchu"), MB_OK | MB_ICONERROR) };
 }
 
-/// The day on the user's calendar.
 pub fn local_date(time: SystemTime) -> Date {
-    // Windows counts in steps of 100 ns from 1601.
     const UNIX_EPOCH_IN_TICKS: u64 = 116_444_736_000_000_000;
     let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
     let ticks = (since.as_nanos() / 100) as u64 + UNIX_EPOCH_IN_TICKS;
@@ -344,7 +333,6 @@ pub fn local_date(time: SystemTime) -> Date {
     }
 }
 
-/// Such as Monday, 21 December, in the language of Windows.
 pub fn day_title(day: Date) -> String {
     let day = SYSTEMTIME {
         wYear: day.year as u16,
@@ -352,8 +340,8 @@ pub fn day_title(day: Date) -> String {
         wDay: day.day.into(),
         ..Default::default()
     };
-    // As long as Windows allows a language's name to be.
-    let mut language = [0; 85];
+    const LOCALE_NAME_MAX_LENGTH: usize = 85;
+    let mut language = [0; LOCALE_NAME_MAX_LENGTH];
     let language = unsafe {
         LCIDToLocaleName(GetUserDefaultUILanguage().into(), Some(&mut language), 0);
         PCWSTR(language.as_ptr())
@@ -368,7 +356,6 @@ pub fn day_title(day: Date) -> String {
             unsafe { GetDateFormatEx(language, none, Some(&day), pattern, Some(&mut text), None) };
         string(&text, length)
     };
-    // Such as d MMMM or MMMM d.
     let mut pattern = [0; 80];
     let length = unsafe { GetLocaleInfoEx(language, LOCALE_SMONTHDAY, Some(&mut pattern)) };
     let pattern = match string(&pattern, length) {
@@ -379,7 +366,6 @@ pub fn day_title(day: Date) -> String {
     format!("{weekday}, {rest}")
 }
 
-/// Text in memory ends its lines with \n only.
 pub fn normalize_newlines(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
@@ -448,10 +434,9 @@ pub fn paste_text(owner: HWND) -> Option<String> {
     }
 }
 
-/// Exists while any Minchu runs, so that the uninstaller can wait for it to close.
-/// packaging/installer/minchu.iss names it too.
 pub fn mark_running() -> HANDLE {
-    unsafe { CreateMutexW(None, false, w!("Minchu.Running")) }.unwrap_or_default()
+    const MUTEX_THE_INSTALLER_CHECKS: PCWSTR = w!("Minchu.Running");
+    unsafe { CreateMutexW(None, false, MUTEX_THE_INSTALLER_CHECKS) }.unwrap_or_default()
 }
 
 pub struct SingleInstance {
@@ -466,13 +451,10 @@ impl SingleInstance {
         format!("Minchu.{:016x}", hasher.finish())
     }
 
-    /// Asks the process that uses this state folder to quit, if there is one.
     pub fn ask_to_quit(state_dir: &Path) {
         broadcast(quit_message(&Self::name(state_dir)));
     }
 
-    /// `None` when another process already uses this state folder. With `come_forward` its window
-    /// has then been asked to do so.
     pub fn claim(state_dir: &Path, come_forward: bool) -> Option<Self> {
         let name = HSTRING::from(Self::name(state_dir));
         unsafe {
@@ -485,8 +467,6 @@ impl SingleInstance {
             };
             if taken {
                 if come_forward {
-                    // This process was started by the user, so it may pass on the right to come
-                    // to the foreground.
                     let _ = AllowSetForegroundWindow(ASFW_ANY);
                     broadcast(instance.activate_message());
                 }
@@ -496,17 +476,14 @@ impl SingleInstance {
         }
     }
 
-    /// Separates the taskbar icon and jump list of this state folder from those of others.
     pub fn use_own_taskbar_icon(&self) {
         let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(&self.name) };
     }
 
-    /// Lets `hand_over` find the window of this process.
     pub fn mark(&self, window: HWND) {
         let _ = unsafe { SetPropW(window, &self.name, Some(HANDLE(window.0))) };
     }
 
-    /// Gives a request to the process that uses this state folder.
     pub fn hand_over(state_dir: &Path, request: &Request) {
         let name = HSTRING::from(Self::name(state_dir));
         let (kind, path) = match request {
@@ -520,10 +497,7 @@ impl SingleInstance {
             cbData: size_of_val(&path[..]) as u32,
             lpData: path.as_ptr().cast_mut().cast(),
         };
-        // This process was started by the user, so it may pass on the right to come to the
-        // foreground.
         let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
-        // That process may still be starting.
         for _ in 0..100 {
             if let Some(window) = marked_window(&name) {
                 let data = LPARAM(&raw const data as isize);
@@ -570,7 +544,6 @@ fn quit_message(name: &str) -> u32 {
     unsafe { RegisterWindowMessageW(&HSTRING::from(format!("{name}.Quit"))) }
 }
 
-/// Posts a message to every window. Only Minchu knows what it means.
 fn broadcast(message: u32) {
     let _ = unsafe { PostMessageW(Some(HWND_BROADCAST), message, WPARAM(0), LPARAM(0)) };
 }
