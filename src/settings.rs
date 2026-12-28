@@ -12,6 +12,24 @@ pub struct WorkspacePlacement {
     pub maximized: bool,
 }
 
+impl WorkspacePlacement {
+    fn parse(value: &str) -> Option<Self> {
+        let fields: Vec<_> = value.split(',').collect();
+        let [left, top, right, bottom, maximized] = fields[..] else {
+            return None;
+        };
+        let placement = Self {
+            left: left.parse().ok()?,
+            top: top.parse().ok()?,
+            right: right.parse().ok()?,
+            bottom: bottom.parse().ok()?,
+            maximized: maximized.parse().ok()?,
+        };
+        let has_area = placement.left < placement.right && placement.top < placement.bottom;
+        has_area.then_some(placement)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub notes_dir: Option<PathBuf>,
@@ -39,29 +57,32 @@ impl Settings {
         };
         let mut settings = Self::default();
         for line in contents.lines() {
-            match line.split_once('=') {
-                Some(("notes_dir", dir)) if !dir.is_empty() => {
-                    settings.notes_dir = Some(dir.into());
-                }
-                Some(("last_note", name)) if Path::new(name).file_name() == Some(name.as_ref()) => {
-                    settings.last_note = Some(name.into());
-                }
-                Some(("quick_note", "off")) => settings.quick_note = QuickNoteKeys(None),
-                Some(("quick_note", keys)) => {
-                    if let Ok(keys) = keys.parse() {
-                        settings.quick_note = QuickNoteKeys(Some(keys));
-                    }
-                }
-                Some(("start_with_windows", value)) => {
-                    settings.start_with_windows = value.parse().ok();
-                }
-                Some(("knows_tray", value)) => settings.knows_tray = value == "true",
-                Some(("placement", value)) => settings.placement = parse_placement(value),
-                _ => {}
+            if let Some((name, value)) = line.split_once('=') {
+                settings.set(name, value);
             }
         }
         Ok(settings)
     }
+
+    fn set(&mut self, name: &str, value: &str) {
+        match name {
+            "notes_dir" if !value.is_empty() => self.notes_dir = Some(value.into()),
+            "last_note" if is_bare_file_name(value) => {
+                self.last_note = Some(value.into());
+            }
+            "quick_note" if value == "off" => self.quick_note = QuickNoteKeys(None),
+            "quick_note" => {
+                if let Ok(keys) = value.parse() {
+                    self.quick_note = QuickNoteKeys(Some(keys));
+                }
+            }
+            "start_with_windows" => self.start_with_windows = value.parse().ok(),
+            "knows_tray" => self.knows_tray = value == "true",
+            "placement" => self.placement = WorkspacePlacement::parse(value),
+            _ => {}
+        }
+    }
+
     pub fn save(&self, path: &Path) -> io::Result<()> {
         replace_file(path, |file| {
             if let Some(dir) = self.notes_dir.as_deref().and_then(Path::to_str) {
@@ -96,19 +117,8 @@ impl Settings {
     }
 }
 
-fn parse_placement(value: &str) -> Option<WorkspacePlacement> {
-    let fields: Vec<_> = value.split(',').collect();
-    let [left, top, right, bottom, maximized] = fields[..] else {
-        return None;
-    };
-    let placement = WorkspacePlacement {
-        left: left.parse().ok()?,
-        top: top.parse().ok()?,
-        right: right.parse().ok()?,
-        bottom: bottom.parse().ok()?,
-        maximized: maximized.parse().ok()?,
-    };
-    (placement.left < placement.right && placement.top < placement.bottom).then_some(placement)
+fn is_bare_file_name(text: &str) -> bool {
+    Path::new(text).file_name() == Some(text.as_ref())
 }
 
 #[cfg(test)]
@@ -183,5 +193,14 @@ mod tests {
             assert_eq!(settings.placement, None, "{damaged}");
             assert_eq!(settings.notes_dir, Some(r"D:\Notes".into()));
         }
+    }
+
+    #[test]
+    fn a_damaged_value_leaves_an_earlier_one() {
+        let settings = load("quick_note=off\nquick_note=N\nlast_note=a.md\nlast_note=b/c.md");
+        assert_eq!(settings.quick_note, QuickNoteKeys(None));
+        assert_eq!(settings.last_note.as_deref(), Some("a.md"));
+        assert_eq!(load("start_with_windows=maybe").start_with_windows, None);
+        assert!(!load("knows_tray=1").knows_tray);
     }
 }

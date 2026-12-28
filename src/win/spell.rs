@@ -28,8 +28,13 @@ struct Answer {
     lines: Vec<(String, Errors)>,
 }
 
+struct Check {
+    generation: u32,
+    lines: Vec<String>,
+}
+
 enum Request {
-    Check(u32, Vec<String>),
+    Check(Check),
     Suggest(String, Sender<Vec<String>>),
     Learn(String),
 }
@@ -78,7 +83,10 @@ impl Spelling {
         }
         self.asked.clone_from(&lines);
         let (requests, _) = self.worker.get_or_insert_with(|| start(window));
-        let _ = requests.send(Request::Check(self.generation, lines));
+        let _ = requests.send(Request::Check(Check {
+            generation: self.generation,
+            lines,
+        }));
     }
 
     pub fn take_answers(&mut self) -> bool {
@@ -132,34 +140,48 @@ fn start(window: Postbox) -> (Sender<Request>, Receiver<Answer>) {
             Vec::new()
         };
         while let Ok(request) = inbox.recv() {
-            let mut latest = None;
-            for request in std::iter::once(request).chain(inbox.try_iter()) {
-                match request {
-                    Request::Check(generation, lines) => latest = Some((generation, lines)),
-                    Request::Suggest(word, sender) => {
-                        let _ = sender.send(suggest(&checkers, &word));
-                    }
-                    Request::Learn(word) => {
-                        if let Some(first) = checkers.first() {
-                            let _ = unsafe { first.Add(&HSTRING::from(word)) };
-                        }
-                    }
-                }
+            let Some(Check { generation, lines }) =
+                serve_until_newest_check(&checkers, request, &inbox)
+            else {
+                continue;
+            };
+            let checked = lines.into_iter().map(|line| {
+                let errors = check(&checkers, &line);
+                (line, errors)
+            });
+            let answer = Answer {
+                generation,
+                lines: checked.collect(),
+            };
+            if outbox.send(answer).is_err() {
+                return;
             }
-            if let Some((generation, lines)) = latest {
-                let check = |line: String| {
-                    let errors = check(&checkers, &line);
-                    (line, errors)
-                };
-                let lines = lines.into_iter().map(check).collect();
-                if outbox.send(Answer { generation, lines }).is_err() {
-                    return;
-                }
-                window.post(WM_SPELLING);
-            }
+            window.post(WM_SPELLING);
         }
     });
     (requests, answers)
+}
+
+fn serve_until_newest_check(
+    checkers: &[ISpellChecker],
+    request: Request,
+    inbox: &Receiver<Request>,
+) -> Option<Check> {
+    let mut latest = None;
+    for request in std::iter::once(request).chain(inbox.try_iter()) {
+        match request {
+            Request::Check(check) => latest = Some(check),
+            Request::Suggest(word, sender) => {
+                let _ = sender.send(suggest(checkers, &word));
+            }
+            Request::Learn(word) => {
+                if let Some(first) = checkers.first() {
+                    let _ = unsafe { first.Add(&HSTRING::from(word)) };
+                }
+            }
+        }
+    }
+    latest
 }
 
 fn checkers(languages: impl IntoIterator<Item = HSTRING>) -> Result<Vec<ISpellChecker>> {

@@ -14,6 +14,8 @@ use windows_text::{
 };
 
 pub const LINE_HEIGHT: f32 = 30.0;
+pub const FOOTER_MARGIN: f32 = 28.0;
+pub const FOOTER_HEIGHT: f32 = 20.0;
 const CARET_WIDTH: f32 = 2.0;
 const FAMILIES: [&str; 2] = ["Segoe UI Variable Text", "Segoe UI"];
 const CARET_MARGIN: f32 = 60.0;
@@ -75,7 +77,7 @@ impl Fonts {
             row: one_line(18.0, ROW_LINE),
             excerpt: one_line(14.0, ROW_LINE),
             date: one_line(14.0, ROW_LINE),
-            footer: one_line(14.0, 20.0),
+            footer: one_line(14.0, FOOTER_HEIGHT),
         })
     }
 }
@@ -90,6 +92,15 @@ struct Spot {
 pub struct Caret {
     pub at: usize,
     pub upstream: bool,
+}
+
+impl Caret {
+    pub fn downstream(at: usize) -> Self {
+        Self {
+            at,
+            upstream: false,
+        }
+    }
 }
 
 pub struct Hit {
@@ -152,12 +163,15 @@ impl View {
     pub fn fonts(&self) -> &Fonts {
         &self.fonts
     }
+
     pub fn size(&self) -> Vector2 {
         self.size
     }
+
     pub fn scale(&self) -> f32 {
         self.scale
     }
+
     pub fn snap(&self, dips: f32) -> f32 {
         (dips * self.scale).round() / self.scale
     }
@@ -165,6 +179,7 @@ impl View {
     fn narrow(&self) -> bool {
         self.size.x < 700.0
     }
+
     fn top(&self) -> f32 {
         if self.is_quick {
             36.0
@@ -174,6 +189,7 @@ impl View {
             104.0
         }
     }
+
     fn column(&self) -> f32 {
         if self.narrow() {
             (self.size.x - 2.0 * 32.0).max(1.0)
@@ -181,9 +197,11 @@ impl View {
             620.0
         }
     }
+
     fn left(&self) -> f32 {
         self.snap((self.size.x - self.column()) / 2.0)
     }
+
     fn margin(&self) -> f32 {
         if self.narrow() {
             0.0
@@ -191,6 +209,7 @@ impl View {
             self.left().min(WIDEST_MARGIN)
         }
     }
+
     pub fn text_area(&self) -> Rect {
         Rect::from_xywh(self.left(), self.top(), self.column(), self.size.y)
     }
@@ -453,6 +472,13 @@ impl View {
         visible
     }
 
+    fn top_of(&mut self, doc: &Document, line: usize) -> Option<f32> {
+        let mut visible = self.visible(doc).into_iter();
+        visible
+            .find(|(number, _)| *number == line)
+            .map(|(_, top)| top)
+    }
+
     pub fn draw_text(&mut self, doc: &Document, mut draw: impl FnMut(Vector2, &Paragraph)) {
         let x = self.left();
         let visible = self.visible(doc);
@@ -520,10 +546,7 @@ impl View {
 
     pub fn caret_rect(&mut self, doc: &Document, caret: Caret) -> Option<Rect> {
         let (spot, x) = self.locate(doc, caret);
-        let (_, top) = self
-            .visible(doc)
-            .into_iter()
-            .find(|(line, _)| *line == spot.line)?;
+        let top = self.top_of(doc, spot.line)?;
         let paragraph = self.paragraph(doc, spot.line);
         let (line_height, height) = (paragraph.line_height, paragraph.caret_height);
         let left = self.snap(self.left() + x - CARET_WIDTH / 2.0);
@@ -546,8 +569,7 @@ impl View {
     pub fn after_caret(&mut self, doc: &Document, caret: Caret) -> Option<(Rect, TextFormat)> {
         const CARET_ROOM: f32 = 2.0;
         let (spot, x) = self.locate(doc, caret);
-        let mut visible = self.visible(doc).into_iter();
-        let (_, top) = visible.find(|(line, _)| *line == spot.line)?;
+        let top = self.top_of(doc, spot.line)?;
         let line = String::from(doc.text().slice(doc.line_range(spot.line)));
         let face = match markdown::Line::parse(&line).block {
             markdown::Block::Heading(1) => &self.fonts.title,
@@ -570,10 +592,14 @@ impl View {
         Some((area, format))
     }
 
+    pub fn footer_top(&self) -> f32 {
+        self.size.y - 40.0
+    }
+
     pub fn footer_label(&self, label: &str) -> Rect {
-        let room = (self.size.x - 2.0 * 28.0).max(1.0);
-        let layout = TextLayout::new(label, &self.fonts.footer, room, 20.0);
+        let room = (self.size.x - 2.0 * FOOTER_MARGIN).max(1.0);
+        let layout = TextLayout::new(label, &self.fonts.footer, room, FOOTER_HEIGHT);
         let width = layout.metrics().width.min(room);
-        Rect::from_xywh(28.0, self.size.y - 40.0, width, 20.0)
+        Rect::from_xywh(FOOTER_MARGIN, self.footer_top(), width, FOOTER_HEIGHT)
     }
 }

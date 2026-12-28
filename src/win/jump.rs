@@ -3,7 +3,7 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::SystemTime;
 use windows::Win32::Foundation::PROPERTYKEY;
@@ -55,26 +55,28 @@ impl JumpList {
         let writer = self.writer.get_or_init(|| {
             let (sender, inbox) = mpsc::channel::<Vec<RecentNote>>();
             let (options, trace) = (self.options.clone(), self.trace);
-            thread::spawn(move || {
-                let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-                let mut removed = HashMap::new();
-                let mut shown = None;
-                while let Ok(mut notes) = inbox.recv() {
-                    notes = inbox.try_iter().last().unwrap_or(notes);
-                    if shown.as_ref() == Some(&notes) {
-                        continue;
-                    }
-                    if let Ok(titles) = write(&options, &notes, &mut removed)
-                        && let Some(trace) = &trace
-                    {
-                        trace.line(format_args!("jump {}", titles.join("|")));
-                    }
-                    shown = Some(notes);
-                }
-            });
+            thread::spawn(move || keep_writing(&options, trace, &inbox));
             sender
         });
         let _ = writer.send(notes);
+    }
+}
+
+fn keep_writing(options: &str, trace: Option<Trace>, inbox: &Receiver<Vec<RecentNote>>) {
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let mut removed = HashMap::new();
+    let mut shown = None;
+    while let Ok(notes) = inbox.recv() {
+        let notes = inbox.try_iter().last().unwrap_or(notes);
+        if shown.as_ref() == Some(&notes) {
+            continue;
+        }
+        if let Ok(titles) = write(options, &notes, &mut removed)
+            && let Some(trace) = trace
+        {
+            trace.line(format_args!("jump {}", titles.join("|")));
+        }
+        shown = Some(notes);
     }
 }
 
@@ -90,12 +92,7 @@ fn write(
         let gone: IObjectArray = list.BeginList(&mut slots)?;
         // Windows refuses a list with a row that the user has just removed.
         for index in 0..gone.GetCount()? {
-            let link: IShellLinkW = gone.GetAt(index)?;
-            let mut text = [0u16; 2048];
-            link.GetArguments(&mut text)?;
-            let end = text.iter().position(|&unit| unit == 0).unwrap_or(0);
-            let arguments = String::from_utf16_lossy(&text[..end]);
-            removed.insert(arguments, SystemTime::now());
+            removed.insert(arguments_of(&gone.GetAt(index)?)?, SystemTime::now());
         }
         let recent: IObjectCollection =
             CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)?;
@@ -120,6 +117,13 @@ fn write(
         list.CommitList()?;
         Ok(titles)
     }
+}
+
+fn arguments_of(link: &IShellLinkW) -> Result<String> {
+    let mut text = [0u16; 2048];
+    unsafe { link.GetArguments(&mut text) }?;
+    let end = text.iter().position(|&unit| unit == 0).unwrap_or(0);
+    Ok(String::from_utf16_lossy(&text[..end]))
 }
 
 fn link(title: &str, arguments: &str) -> Result<IShellLinkW> {

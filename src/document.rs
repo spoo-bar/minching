@@ -17,9 +17,11 @@ impl Selection {
             head: at,
         }
     }
+
     pub fn range(self) -> Range<usize> {
         self.anchor.min(self.head)..self.anchor.max(self.head)
     }
+
     pub fn is_empty(self) -> bool {
         self.anchor == self.head
     }
@@ -30,6 +32,16 @@ pub struct Change {
     pub start: usize,
     pub old_end: usize,
     pub new_end: usize,
+}
+
+impl Change {
+    pub fn of_everything(before: &Rope, after: &Rope) -> Self {
+        Self {
+            start: 0,
+            old_end: before.len_chars(),
+            new_end: after.len_chars(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,12 +89,15 @@ impl Document {
             group: None,
         }
     }
+
     pub fn text(&self) -> &Rope {
         &self.text
     }
+
     pub fn selection(&self) -> Selection {
         self.selection
     }
+
     pub fn set_selection(&mut self, selection: Selection) {
         let len = self.text.len_chars();
         let selection = Selection {
@@ -94,6 +109,7 @@ impl Document {
             self.run = Run::Ended;
         }
     }
+
     pub fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Change {
         let change = Change {
             start: range.start,
@@ -125,12 +141,14 @@ impl Document {
         };
         change
     }
+
     pub fn begin_group(&mut self) {
         if self.group.is_none() {
             self.group = Some((self.text.clone(), self.selection));
             self.run = Run::Ended;
         }
     }
+
     pub fn end_group(&mut self) {
         if let Some(before) = self.group.take()
             && before.0 != self.text
@@ -138,6 +156,7 @@ impl Document {
             self.push_step(before);
         }
     }
+
     pub fn undo(&mut self) -> Option<Change> {
         self.end_group();
         let mut step = self.undo.pop()?;
@@ -146,6 +165,7 @@ impl Document {
         self.redo.push(step);
         Some(change)
     }
+
     pub fn redo(&mut self) -> Option<Change> {
         self.end_group();
         let mut step = self.redo.pop()?;
@@ -158,6 +178,7 @@ impl Document {
     pub fn reload(&mut self, text: &str) -> Change {
         self.exchange(Rope::from_str(text))
     }
+
     pub fn tick(&mut self, line: usize) -> Option<Change> {
         let checkbox = self.checkbox(line)?;
         let mut text = self.text.clone();
@@ -165,6 +186,7 @@ impl Document {
         text.insert_char(checkbox.state, if checkbox.done { ' ' } else { 'x' });
         Some(self.exchange(text))
     }
+
     pub fn outside_checkbox(&self, at: usize, forward: bool) -> usize {
         match self.checkbox(self.text.char_to_line(at)) {
             Some(Checkbox { chars, .. }) if chars.start < at && at < chars.end => {
@@ -192,6 +214,7 @@ impl Document {
             done: task.done,
         })
     }
+
     fn exchange(&mut self, text: Rope) -> Change {
         self.end_group();
         let mut old = text;
@@ -227,6 +250,7 @@ impl Document {
             .flatten()
             .map_or(start, |byte| start + line[..byte].chars().count())
     }
+
     pub fn next_grapheme(&self, at: usize) -> usize {
         let (start, line) = self.line_around(at);
         let byte = char_to_byte(&line, at - start);
@@ -239,6 +263,7 @@ impl Document {
             .flatten()
             .map_or(at + 1, |next| at + line[byte..next].chars().count())
     }
+
     pub fn prev_word(&self, at: usize) -> usize {
         let (start, line) = self.line_around(at);
         if at == start {
@@ -252,6 +277,7 @@ impl Document {
             .last()
             .unwrap_or(start)
     }
+
     pub fn next_word(&self, at: usize) -> usize {
         let (start, line) = self.line_around(at);
         let end = start + line.chars().count();
@@ -265,6 +291,7 @@ impl Document {
             .find(|&word| word > at)
             .unwrap_or(end)
     }
+
     pub fn word_at(&self, at: usize) -> Range<usize> {
         let (start, line) = self.line_around(at);
         segments(&line)
@@ -275,6 +302,7 @@ impl Document {
                 start + segment.chars.start..start + segment.chars.end
             })
     }
+
     pub fn line_range(&self, line: usize) -> Range<usize> {
         let start = self.text.line_to_char(line);
         if line + 1 == self.text.len_lines() {
@@ -283,6 +311,7 @@ impl Document {
             start..self.text.line_to_char(line + 1) - 1
         }
     }
+
     pub fn word_count(&self) -> usize {
         self.text
             .lines()
@@ -303,6 +332,7 @@ impl Document {
             _ => false,
         }
     }
+
     fn push_step(&mut self, (text, before): (Rope, Selection)) {
         self.undo.push(Step {
             text,
@@ -311,11 +341,13 @@ impl Document {
         });
         self.redo.clear();
     }
+
     fn swap_text(&mut self, other: &mut Rope) -> Change {
         std::mem::swap(&mut self.text, other);
         self.run = Run::Ended;
         difference(other, &self.text)
     }
+
     fn line_around(&self, at: usize) -> (usize, Cow<'_, str>) {
         let range = self.line_range(self.text.char_to_line(at));
         (range.start, self.text.slice(range).into())
@@ -450,14 +482,17 @@ mod tests {
             document.replace(range, &c.to_string(), EditKind::Typing);
         }
     }
+
     fn backspace(document: &mut Document) {
         let at = document.selection().head;
         let start = document.prev_grapheme(at);
         document.replace(start..at, "", EditKind::Deleting);
     }
+
     fn caret_at(document: &mut Document, at: usize) {
         document.set_selection(Selection::caret(at));
     }
+
     fn undone(document: &mut Document) -> Vec<String> {
         std::iter::from_fn(|| document.undo().map(|_| document.text().to_string())).collect()
     }
