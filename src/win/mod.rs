@@ -116,6 +116,7 @@ impl Minchu {
         let graphics = Rc::new(Graphics::start());
         let fonts = thread::spawn(view::Fonts::load);
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
+        system::keep_components();
 
         let settings_file = state_dir.join("settings.ini");
         let places = Places {
