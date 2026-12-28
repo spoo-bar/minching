@@ -310,13 +310,8 @@ fn a_file_from_elsewhere_opens_and_saves_in_place() {
     session.press(&[VK_DOWN]);
     expect(&read_me, "# Read me!\nfirst");
 
-    // Started again while it runs, it opens the file in the same window.
-    let open = |path: &Path| {
-        let mut second = session::command(&folders).arg(path).spawn().unwrap();
-        assert!(second.wait().unwrap().success());
-        session.wait_until_idle();
-    };
-    open(&other);
+    // Started again while it runs, it opens the file in a new window, which gets the keys.
+    session.open(&folders, &other);
     session.type_text(">");
     expect(&other, ">other");
 
@@ -330,15 +325,65 @@ fn a_file_from_elsewhere_opens_and_saves_in_place() {
     expect(&other, ">another");
 
     // A note in the folder is a note, however its path is written.
-    open(&elsewhere.join("..").join("notes").join("note.MD"));
+    let note = elsewhere.join("..").join("notes").join("note.MD");
+    session.open(&folders, &note);
     session.type_text("# ");
-    session.close();
+    session.quit();
     folders.expect_file("one.md", "# one", Duration::ZERO);
     let session = Session::launch(&folders);
     session.type_text("!");
     folders.expect_file("one.md", "# one!", PATIENCE);
     let files = fs::read_dir(&elsewhere).unwrap().count();
     assert_eq!(files, 2);
+}
+
+#[test]
+fn a_file_opens_in_a_window_of_its_own() {
+    let folders = folder_with(&[("a.md", "a"), ("b.md", "b")]);
+    let (a, b) = (folders.notes().join("a.md"), folders.notes().join("b.md"));
+    let session = Session::launch_with(&folders, &a);
+    session.wait_until_idle();
+    let newest = |session: &Session| session.latest("window ");
+    let first = newest(&session);
+    session.open(&folders, &b);
+    let second = newest(&session);
+    assert_ne!(first, second, "no new window opened");
+    let window = session::handle(&second);
+    session.expect_visible(session.window, true);
+    session.expect_visible(window, true);
+    session.type_text("1");
+    folders.expect_file("b.md", "1b", PATIENCE);
+    folders.expect_file("a.md", "a", Duration::ZERO);
+
+    // A note that is open already comes to the front in its own window.
+    session.open(&folders, &a);
+    assert!(session.is_in_front());
+    session.type_text("2");
+    folders.expect_file("a.md", "2a", PATIENCE);
+    open_search(&session, "b");
+    session.press(&[VK_RETURN]);
+    session.wait_until_idle();
+    assert!(!session.is_in_front());
+    session.type_text("3");
+    folders.expect_file("b.md", "13b", PATIENCE);
+    assert_eq!(newest(&session), second, "a note is open twice");
+
+    // Closing the new window leaves the first one alone.
+    session.ask_to_close();
+    session.expect_visible(window, false);
+    session.wait_until_idle();
+    session.expect_visible(session.window, true);
+
+    // A closed main window has nothing to keep, so it shows the next file itself.
+    session.click(400.0, 300.0);
+    session.ask_to_close();
+    session.expect_visible(session.window, false);
+    session.open(&folders, &b);
+    assert_eq!(newest(&session), second);
+    assert!(session.is_in_front());
+    session.type_text("4");
+    folders.expect_file("b.md", "413b", PATIENCE);
+    session.close();
 }
 
 #[test]

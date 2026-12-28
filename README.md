@@ -10,6 +10,8 @@ Right-click the taskbar icon for today's note, a quick note and the five notes t
 
 Minchu can open any `.md` file. In File Explorer, right-click one, choose **Open with**, **Choose another app**, then Minchu and **Always**, and a double click opens it from then on. A file outside the notes folder is saved where it is, and keeps its name.
 
+While Minchu is open, a file that you open from File Explorer or the taskbar icon gets a new window. If the note is open already, its window comes to the front. Notes that you open from inside a window, for example with Ctrl+K, replace the one in it. Closing a new window closes only that note.
+
 You can edit the note in another program while Minchu has it open. Minchu shows the change at once. If both changed the note at the same time, Minchu keeps your text in the note and puts the other version beside it, for example in `Shopping (other version).md`.
 
 ## Build and test

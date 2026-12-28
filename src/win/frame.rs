@@ -250,15 +250,20 @@ pub fn show(hwnd: HWND, placement: Option<Placement>) -> Result<()> {
     }
 }
 
-/// A window of this size in the middle of the screen that `near` is on.
-fn centered(near: HWND, size: (f32, f32), scale: f32) -> RECT {
+/// The screen that `near` is on, without the taskbar.
+fn work_area(near: HWND) -> RECT {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
     let _ =
         unsafe { GetMonitorInfoW(MonitorFromWindow(near, MONITOR_DEFAULTTONEAREST), &mut info) };
-    let work = info.rcWork;
+    info.rcWork
+}
+
+/// A window of this size in the middle of the screen that `near` is on.
+fn centered(near: HWND, size: (f32, f32), scale: f32) -> RECT {
+    let work = work_area(near);
     let width = ((size.0 * scale) as i32).min(work.right - work.left);
     let height = ((size.1 * scale) as i32).min(work.bottom - work.top);
     let left = work.left + (work.right - work.left - width) / 2;
@@ -269,6 +274,26 @@ fn centered(near: HWND, size: (f32, f32), scale: f32) -> RECT {
         right: left + width,
         bottom: top + height,
     }
+}
+
+/// Where a window goes that opens beside this one: a step down and to the right, so that both can
+/// be seen. Where the screen ends, it starts again at the top left.
+pub fn placement_beside(hwnd: HWND) -> Option<Placement> {
+    let mut place = placement(hwnd)?;
+    let step = (BUTTON.y * scale(hwnd)) as i32;
+    let work = work_area(hwnd);
+    let (width, height) = (place.right - place.left, place.bottom - place.top);
+    place.left += step;
+    place.top += step;
+    if place.left + width > work.right {
+        place.left = work.left;
+    }
+    if place.top + height > work.bottom {
+        place.top = work.top;
+    }
+    place.right = place.left + width;
+    place.bottom = place.top + height;
+    Some(place)
 }
 
 pub fn placement(hwnd: HWND) -> Option<Placement> {
