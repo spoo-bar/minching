@@ -18,6 +18,11 @@ use windows_canvas::{
 };
 use windows_text::{FontWeight, TextFormat, TextLayout};
 
+/// Fluent's radius for controls inside a window.
+const CORNER: f32 = 4.0;
+/// Windows shows every Close button like this under the mouse, in both modes.
+const CLOSE_FILL: Rgb = Rgb(0xC4, 0x2B, 0x1C);
+const CLOSE_INK: Rgb = Rgb(0xFF, 0xFF, 0xFF);
 const PARAGRAPH_GAP: f32 = 14.0;
 /// Between a key and what it does, and between that and the next key.
 const AFTER_KEY: f32 = 7.0;
@@ -171,7 +176,7 @@ impl Canvas<'_> {
             && let Some(rect) = app.caret_rect()
         {
             self.session
-                .fill_rect(&rect, self.paint(palette.caret, 1.0));
+                .fill_rect(&rect, self.paint(palette.accent, 1.0));
         }
         Ok(())
     }
@@ -229,28 +234,32 @@ impl Canvas<'_> {
     }
 
     fn checkbox(&self, origin: Vector2, Checkbox { area, done, .. }: Checkbox, palette: Palette) {
-        const STROKE: f32 = 1.5;
+        const STROKE: f32 = 1.0;
         let area = area.offset(origin.x, origin.y);
+        if done {
+            let ink = self.paint(palette.accent, 1.0);
+            self.session
+                .fill_rounded_rect(&RoundedRect::uniform(area, CORNER), ink);
+            let point = |x, y| Vector2 {
+                x: area.left + x,
+                y: area.top + y,
+            };
+            // The accent has enough contrast with the page, so the page's colour is readable on it.
+            let tick = self.paint(palette.page, 1.0);
+            let corner = point(8.5, 13.5);
+            self.session.draw_line(point(5.0, 10.0), corner, tick, 1.5);
+            self.session.draw_line(corner, point(15.0, 7.0), tick, 1.5);
+            return;
+        }
         let edge = Rect::new(
             area.left + STROKE / 2.0,
             area.top + STROKE / 2.0,
             area.right - STROKE / 2.0,
             area.bottom - STROKE / 2.0,
         );
-        let edge = RoundedRect::uniform(edge, 3.0);
+        let edge = RoundedRect::uniform(edge, CORNER - STROKE / 2.0);
         let ink = self.paint(palette.hint, 1.0);
         self.session.draw_rounded_rect(&edge, ink, STROKE);
-        if done {
-            self.session.fill_rounded_rect(&edge, ink);
-            let point = |x, y| Vector2 {
-                x: area.left + x,
-                y: area.top + y,
-            };
-            let tick = self.paint(palette.page, 1.0);
-            let corner = point(7.5, 12.2);
-            self.session.draw_line(point(4.5, 9.2), corner, tick, 2.0);
-            self.session.draw_line(corner, point(13.5, 5.8), tick, 2.0);
-        }
     }
 
     fn rows(&self, app: &mut App) -> Result<()> {
@@ -259,9 +268,15 @@ impl Canvas<'_> {
         let today = system::local_date(SystemTime::now());
         for (row, rect, selected) in app.rows() {
             if selected {
-                let ink = self.paint(palette.selection, 1.0);
+                const MARK: Vector2 = Vector2 { x: 3.0, y: 16.0 };
+                let ink = self.paint(palette.subtle, 1.0);
                 self.session
-                    .fill_rounded_rect(&RoundedRect::uniform(rect, 6.0), ink);
+                    .fill_rounded_rect(&RoundedRect::uniform(rect, CORNER), ink);
+                let y = rect.top + (rect.height() - MARK.y) / 2.0;
+                let mark = Rect::from_xywh(rect.left, y, MARK.x, MARK.y);
+                let ink = self.paint(palette.accent, 1.0);
+                self.session
+                    .fill_rounded_rect(&RoundedRect::uniform(mark, MARK.x / 2.0), ink);
             }
             let (label, note) = match row {
                 Row::Note(found) => {
@@ -325,13 +340,13 @@ impl Canvas<'_> {
         let palette = app.palette;
         for button in BUTTONS {
             let rect = frame::button_rect(button, app.view().size().x);
-            let fill = if app.hovered == Some(button) {
-                palette.selection
-            } else {
-                palette.page
+            let (fill, ink) = match app.hovered {
+                Some(Control::Close) if button == Control::Close => (CLOSE_FILL, CLOSE_INK),
+                Some(hovered) if button == hovered => (palette.subtle, palette.text),
+                _ => (palette.page, palette.text),
             };
             self.session.fill_rect(&rect, self.paint(fill, opacity));
-            self.glyph(app, button, rect, self.paint(palette.text, opacity));
+            self.glyph(app, button, rect, self.paint(ink, opacity));
         }
     }
 
@@ -353,7 +368,8 @@ impl Canvas<'_> {
         };
         let square = |x0, y0, size| {
             let square = Rect::from_xywh(x + x0, y + y0, size, size);
-            self.session.draw_rect(&square, brush, stroke);
+            let square = RoundedRect::uniform(square, 1.5);
+            self.session.draw_rounded_rect(&square, brush, stroke);
         };
         match button {
             Control::Minimize => line((0.0, 5.5), (10.0, 5.5)),

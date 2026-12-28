@@ -15,13 +15,14 @@ use std::ops::{Range, RangeInclusive};
 use windows::core::{Error, Result};
 use windows_canvas::{Rect, Vector2};
 use windows_text::{
-    FontCollection, FontFallback, FontStyle, FontWeight, LineSpacing, TextFormat, TextLayout,
-    Trimming, WordWrapping,
+    FontCollection, FontStyle, FontWeight, LineSpacing, TextFormat, TextLayout, Trimming,
+    WordWrapping,
 };
 
 pub const LINE_HEIGHT: f32 = 30.0;
 const CARET_WIDTH: f32 = 2.0;
-const FAMILY: &str = "Atkinson Hyperlegible Next";
+/// Fluent's typeface, which comes with Windows 11, and what to use where it is missing.
+const FAMILIES: [&str; 2] = ["Segoe UI Variable Text", "Segoe UI"];
 /// The caret line stays at least this far from the top and bottom edge, clear of the chrome.
 const CARET_MARGIN: f32 = 60.0;
 /// Room left of the column that the longest heading marks need. More of it changes nothing.
@@ -47,15 +48,15 @@ pub struct Fonts {
 
 impl Fonts {
     pub fn load() -> Result<Self> {
-        let data = include_bytes!("../../assets/AtkinsonHyperlegibleNext.ttf");
-        let bundled = FontCollection::from_data([data.as_slice()])?;
-        let face = bundled
-            .find(FAMILY, FontWeight::NORMAL, FontStyle::Normal)
+        let installed = FontCollection::system();
+        let find = |family| {
+            let face = installed.find(family, FontWeight::NORMAL, FontStyle::Normal)?;
+            Some((family, face))
+        };
+        let (family, face) = FAMILIES
+            .into_iter()
+            .find_map(find)
             .ok_or_else(Error::empty)?;
-        let fallback = FontFallback::new(
-            &FontCollection::system(),
-            &["Segoe UI Variable Text", "Segoe UI Variable"],
-        );
         let metrics = face.metrics();
         let em = f32::from(metrics.design_units_per_em);
         let ascent = f32::from(metrics.ascent) / em;
@@ -65,9 +66,7 @@ impl Fonts {
             |size: f32, height: f32| (height - (ascent + descent) * size) / 2.0 + ascent * size;
         let format = |size: f32, height: f32| {
             let baseline = baseline(size, height);
-            TextFormat::new(FAMILY, size)
-                .with_collection(&bundled)
-                .with_fallback(&fallback)
+            TextFormat::new(family, size)
                 .with_line_spacing(LineSpacing::Uniform { height, baseline })
         };
         let face = |size, line_height, weight| Face {
@@ -83,12 +82,12 @@ impl Fonts {
         };
         Ok(Self {
             body: face(18.0, LINE_HEIGHT, FontWeight::NORMAL),
-            title: face(28.0, 38.0, FontWeight::BOLD),
-            heading: face(20.0, 27.0, FontWeight::BOLD),
+            title: face(28.0, 38.0, FontWeight::SEMI_BOLD),
+            heading: face(20.0, 27.0, FontWeight::SEMI_BOLD),
             query: face(28.0, 38.0, FontWeight::NORMAL),
             row: one_line(18.0, ROW_LINE),
-            excerpt: one_line(16.0, ROW_LINE),
-            date: one_line(15.0, ROW_LINE),
+            excerpt: one_line(14.0, ROW_LINE),
+            date: one_line(14.0, ROW_LINE),
             footer: one_line(14.0, 20.0),
         })
     }

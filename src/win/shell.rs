@@ -326,7 +326,7 @@ impl Shell {
                 trace.line(format_args!("quick {}", hwnd.0 as usize));
             } else {
                 trace.line(format_args!("window {}", hwnd.0 as usize));
-                trace.colors(mode, palette.caret);
+                trace.colors(mode, palette.accent);
             }
         }
         Ok(shell)
@@ -973,7 +973,7 @@ impl Shell {
         self.apply_mode();
         self.with(|app| app.redraw());
         if let Some(trace) = self.trace.as_ref().filter(|_| !self.is_quick) {
-            trace.colors(mode, palette.caret);
+            trace.colors(mode, palette.accent);
         }
     }
 

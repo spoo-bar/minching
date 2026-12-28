@@ -29,7 +29,6 @@ WizardStyle=modern
 [Files]
 Source: "{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
-Source: "..\..\assets\OFL.txt"; DestDir: "{app}"
 
 [Icons]
 Name: "{autoprograms}\Minching"; Filename: "{app}\minching.exe"

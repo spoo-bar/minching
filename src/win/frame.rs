@@ -22,7 +22,7 @@ use windows_canvas::{Rect, Vector2};
 
 use crate::settings::Placement;
 
-pub const BUTTON: Vector2 = Vector2 { x: 46.0, y: 44.0 };
+pub const BUTTON: Vector2 = Vector2 { x: 46.0, y: 32.0 };
 pub const BUTTONS: [Control; 3] = [Control::Minimize, Control::Maximize, Control::Close];
 const DRAG_STRIP: f32 = 32.0;
 const FIRST_SIZE: (f32, f32) = (1200.0, 760.0);
