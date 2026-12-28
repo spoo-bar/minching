@@ -1,15 +1,12 @@
-/// The brightness of each pixel of a part of the screen.
 #[derive(Clone, PartialEq)]
 pub struct Picture {
     pub width: usize,
     pub pixels: Vec<u8>,
 }
 
-/// What a picture shows, apart from where it shows it.
 #[derive(Clone, Copy)]
 pub struct Look {
     background: u8,
-    /// How many pixels stand out from the background.
     ink: usize,
 }
 
@@ -41,8 +38,6 @@ impl Picture {
         Look { background, ink }
     }
 
-    /// How many columns lie between the first and the last one that differ, both included. A
-    /// blinking caret changes only its own few columns, and a typed letter changes more.
     pub fn changed_width(&self, other: &Self) -> usize {
         if self.width != other.width || self.pixels.len() != other.pixels.len() {
             return self.width.max(other.width);
@@ -64,7 +59,6 @@ impl Look {
         self.ink > area / 200
     }
 
-    /// Whether the text of `done` can be read already, even if the window is still fading in.
     pub fn is_like(&self, done: &Self) -> bool {
         self.background.abs_diff(done.background) <= 8
             && self.ink * 2 >= done.ink

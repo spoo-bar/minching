@@ -1,5 +1,3 @@
-# Installs what build.ps1 made, starts it and removes it again. It changes the certificate
-# store and installs apps, so it runs only on a CI machine.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 Set-Location (Split-Path $PSScriptRoot)
@@ -57,7 +55,7 @@ Add-Type -Namespace Native -Name Shell -MemberDefinition @'
 [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
 public static extern int AssocQueryStringW(int flags, int what, string type, string extra, System.Text.StringBuilder text, ref uint size);
 '@
-# The name in "Open with". Windows may have kept the file name from an older version.
+$assocStrFriendlyAppName = 4
 $names = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache'
 foreach ($kept in $null, 'minchu.exe') {
     if ($kept) {
@@ -66,7 +64,7 @@ foreach ($kept in $null, 'minchu.exe') {
     }
     $size = [uint32]260
     $name = [System.Text.StringBuilder]::new(260)
-    $result = [Native.Shell]::AssocQueryStringW(0, 4, 'Minchu.md', $null, $name, [ref]$size)
+    $result = [Native.Shell]::AssocQueryStringW(0, $assocStrFriendlyAppName, 'Minchu.md', $null, $name, [ref]$size)
     Write-Host "Open with shows: $name (kept: $kept, result $result)"
     if ("$name" -ne 'Minchu') { throw "Open with would show $name" }
 }
@@ -76,7 +74,6 @@ if ((Get-Item $run).Property -contains 'Minchu') { throw 'Windows would still st
 if (Test-Path $class) { throw 'Windows would still offer Minchu for Markdown files' }
 
 Write-Host 'Chocolatey: install for everyone, start and uninstall'
-# The release does not exist yet, so a copy of the package takes the installer from dist.
 $copy = 'target\choco-test'
 if (Test-Path $copy) { Remove-Item -Recurse -Force $copy }
 Copy-Item -Recurse target\choco $copy
@@ -93,7 +90,6 @@ $process.WaitForExit()
 choco uninstall minchu --yes
 Wait-Until 'Chocolatey removed the exe' { -not (Test-Path "$env:ProgramFiles\Minchu\minchu.exe") }
 
-# Not every runner image has winget.
 if (Get-Command winget -ErrorAction SilentlyContinue) {
     Write-Host 'winget: validate the manifest'
     winget validate --manifest dist\winget
@@ -110,7 +106,6 @@ Export-Certificate -Cert $certificate -FilePath target\test.cer | Out-Null
 Import-Certificate -FilePath target\test.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
 $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" |
     Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
-# A copy, so that the package for the Store stays unsigned.
 Copy-Item dist\Minchu.msix target\test.msix
 & $signtool.FullName sign /fd SHA256 /sha1 $certificate.Thumbprint target\test.msix
 Add-AppxPackage target\test.msix

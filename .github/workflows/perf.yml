@@ -22,7 +22,6 @@ defaults:
 env:
   CARGO_TERM_COLOR: always
 
-# Every job skips pull requests from this repository, because the push already ran it.
 jobs:
   perf:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
@@ -43,16 +42,15 @@ jobs:
 
       - name: Build the baseline
         run: |
-          # The last release, or else where this branch left main, or else the commit before:
-          # the first of them that has an app.
-          tag=$(git describe --tags --match 'v*' --abbrev=0 HEAD^ 2>/dev/null || true)
-          for name in $tag "$(git merge-base origin/main HEAD)" HEAD^; do
+          last_release=$(git describe --tags --match 'v*' --abbrev=0 HEAD^ 2>/dev/null || true)
+          branch_point=$(git merge-base origin/main HEAD)
+          previous_commit=HEAD^
+          for name in $last_release "$branch_point" "$previous_commit"; do
             commit=$(git rev-parse "$name^{commit}")
             if [ "$commit" != "$(git rev-parse HEAD)" ] && git cat-file -e "$commit:Cargo.toml" 2>/dev/null; then
               printf 'Compared with %s\n\n' "$(git log -1 --format='%h%d %s' "$commit")" >> "$GITHUB_STEP_SUMMARY"
               git worktree add --detach ../baseline "$commit"
               cd ../baseline
-              # The app had another name in older commits.
               app=$(grep -m1 '^name = ' Cargo.toml | cut -d'"' -f2)
               cargo build --locked --release --bin "$app"
               cp "target/release/$app.exe" ../baseline.exe
@@ -67,8 +65,6 @@ jobs:
           if [ -f "$baseline" ]; then args=(--baseline "$baseline"); fi
           target/release/minchu-perf.exe "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # From here on nothing fails the job, because Notepad and the Store can change at any time.
-      # The runner has only the classic Notepad, which is the fallback.
       - name: Install the Notepad of Windows 11
         continue-on-error: true
         timeout-minutes: 5

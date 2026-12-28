@@ -1,12 +1,9 @@
-//! The menus of Windows, for the tray icon and the text.
-
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result};
 
 pub struct Menu<T> {
     handle: HMENU,
-    /// An item's id is its place here plus 1.
     choices: Vec<T>,
 }
 
@@ -18,7 +15,6 @@ impl<T> Menu<T> {
         })
     }
 
-    /// An item without a choice is a heading, or cannot be chosen now.
     pub fn add(&mut self, text: &str, choice: Option<T>, checked: bool) {
         let mut flags = MF_STRING;
         if checked {
@@ -41,7 +37,6 @@ impl<T> Menu<T> {
         let _ = unsafe { AppendMenuW(self.handle, MF_SEPARATOR, 0, PCWSTR::null()) };
     }
 
-    /// Shows the menu at a point of the screen and waits for a choice.
     pub fn ask(mut self, window: HWND, at: POINT) -> Option<T> {
         let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
         let id = unsafe {

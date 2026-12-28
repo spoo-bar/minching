@@ -1,13 +1,3 @@
-//! Text input through the Text Services Framework: the emoji panel, dictation, handwriting and
-//! input for languages such as Japanese.
-//!
-//! TSF counts UTF-16 code units, which it calls ACPs. The rest of the app counts chars. This is
-//! the only file that converts between the two.
-//!
-//! Text services read and write the note through [`TextStore`], and only while they hold its
-//! lock. The app makes its own changes from the main loop, where nothing can hold the lock, and
-//! reports them afterwards through [`TextInput::notify`].
-
 use super::app::{App, Events, TextEdit};
 use super::frame;
 use super::shell::Shell;
@@ -63,7 +53,7 @@ impl TextInput {
             let context = context.ok_or(E_UNEXPECTED)?;
             documents.Push(&context)?;
             // This reports the window's previous document, which is none and comes back as an
-            // error. A real failure would show in SetFocus.
+            // error.
             let _ = thread_manager.AssociateFocus(shell.hwnd(), &documents);
             if GetFocus() == shell.hwnd() {
                 thread_manager.SetFocus(&documents)?;
@@ -86,7 +76,6 @@ impl TextInput {
         }
     }
 
-    /// Offers a key to the text services first. Returns whether one of them used it.
     pub fn takes_key(&self, message: &MSG) -> bool {
         let (key, info) = (message.wParam, message.lParam);
         let used = |answer: Result<BOOL>| answer.is_ok_and(|eaten| eaten.as_bool());
@@ -103,7 +92,6 @@ impl TextInput {
         }
     }
 
-    /// Ends a running composition and keeps its text, so that the app can edit safely.
     pub fn end_composition(&self) {
         let composition = self.store.composition.borrow().clone();
         if let Some(composition) = composition
@@ -113,7 +101,6 @@ impl TextInput {
         }
     }
 
-    /// Tells the text services what the app itself changed.
     pub fn notify(&self, events: &Events) {
         let Some((sink, mask)) = self.store.sink.borrow().clone() else {
             return;
@@ -146,7 +133,6 @@ fn acp_change(edit: &TextEdit) -> TS_TEXTCHANGE {
     }
 }
 
-/// Checks a range from a text service. An end of -1 means the end of the note.
 fn check_range(text: &Rope, start: i32, end: i32) -> Result<Range<usize>> {
     let len = text.len_utf16_cu();
     let end = if end == -1 { len as i32 } else { end };
@@ -156,7 +142,6 @@ fn check_range(text: &Rope, start: i32, end: i32) -> Result<Range<usize>> {
     Ok(start as usize..end as usize)
 }
 
-/// Rounds outwards, so that half of a surrogate pair selects the whole character.
 fn chars(text: &Rope, units: Range<usize>) -> Range<usize> {
     let start = text.utf16_cu_to_char(units.start);
     let end = text.utf16_cu_to_char(units.end);
@@ -164,7 +149,6 @@ fn chars(text: &Rope, units: Range<usize>) -> Range<usize> {
     start..end + usize::from(cut)
 }
 
-/// The text from a UTF-16 position on, which may be the second half of a surrogate pair.
 fn units_from(text: &Rope, start: usize) -> impl Iterator<Item = u16> {
     let first = text.utf16_cu_to_char(start);
     text.chars_at(first)
@@ -180,9 +164,7 @@ fn units_from(text: &Rope, start: usize) -> impl Iterator<Item = u16> {
 pub struct TextStore {
     shell: Weak<Shell>,
     sink: RefCell<Option<(ITextStoreACPSink, u32)>>,
-    /// The lock a text service holds now: 0, `READ` or `READ_WRITE`.
     lock: Cell<u32>,
-    /// The lock requested while another was held, granted right after it.
     wanted: Cell<u32>,
     composition: RefCell<Option<ITfCompositionView>>,
 }
@@ -237,7 +219,6 @@ impl TextStore {
         units.ok()
     }
 
-    /// Replaces text on behalf of a text service and leaves the caret after it.
     fn replace(&self, units: Range<usize>, text: &PCWSTR, len: u32) -> Result<TS_TEXTCHANGE> {
         let text = if len == 0 {
             String::new()
@@ -320,7 +301,6 @@ impl ITextStoreACP_Impl for TextStore_Impl {
         }
         let result = self.grant(&sink, lock);
         while self.wanted.get() != 0 {
-            // The service that asked was told TS_S_ASYNC, so nobody waits for this result.
             let _ = self.grant(&sink, self.wanted.take());
         }
         self.shell()?.wake();
@@ -541,9 +521,6 @@ impl ITextStoreACP_Impl for TextStore_Impl {
         Err(E_NOTIMPL.into())
     }
 
-    // The note is plain text, so it has no attributes. The requests succeed and
-    // RetrieveRequestedAttrs then returns none.
-
     fn RequestSupportedAttrs(&self, _flags: u32, _count: u32, _filter: *const GUID) -> Result<()> {
         Ok(())
     }
@@ -689,7 +666,6 @@ impl ITfContextOwnerCompositionSink_Impl for TextStore_Impl {
         _composition: Ref<ITfCompositionView>,
         _new_range: Ref<ITfRange>,
     ) -> Result<()> {
-        // The range is read once the text service releases its lock.
         Ok(())
     }
 
