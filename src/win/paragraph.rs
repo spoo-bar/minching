@@ -33,6 +33,8 @@ pub struct Paragraph {
     pub dimmed: Vec<Range<usize>>,
     /// The words of hashtags and the titles of links, in the body's offsets.
     underlined: Vec<(Range<usize>, bool)>,
+    /// The misspelled words, and where they are.
+    errors: (Vec<Range<usize>>, Vec<Rect>),
     baseline: f32,
     pub line_height: f32,
     pub caret_height: f32,
@@ -122,6 +124,7 @@ impl Paragraph {
             body_x,
             dimmed,
             underlined,
+            errors: Default::default(),
             baseline: face.baseline,
             line_height: face.line_height,
             caret_height: (face.size * 4.0 / 3.0).round(),
@@ -141,6 +144,7 @@ impl Paragraph {
             body_x: 0.0,
             dimmed: Vec::new(),
             underlined: Vec::new(),
+            errors: Default::default(),
             baseline: face.baseline,
             line_height: face.line_height,
             caret_height: (face.size * 4.0 / 3.0).round(),
@@ -246,6 +250,15 @@ impl Paragraph {
             rects.extend(bounds.iter().map(|rect| rect.offset(self.body_x, 0.0)));
         }
         rects
+    }
+
+    /// The rectangles of all `errors`. They are kept, because most keys change only one line.
+    pub fn error_rects(&mut self, errors: &[Range<usize>]) -> &[Rect] {
+        if self.errors.0 != errors {
+            let rects = errors.iter().flat_map(|error| self.rects(error.clone()));
+            self.errors = (errors.to_vec(), rects.collect());
+        }
+        &self.errors.1
     }
 
     /// A y in the visual line below the one at `top`. `None` below the last one.

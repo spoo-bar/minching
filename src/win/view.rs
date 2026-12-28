@@ -471,6 +471,11 @@ impl View {
             && visible.last().is_some_and(|(line, _)| *line >= last)
     }
 
+    pub fn visible_lines(&mut self, doc: &Document) -> Vec<usize> {
+        let visible = self.visible(doc);
+        visible.into_iter().map(|(line, _)| line).collect()
+    }
+
     /// The visible paragraphs with the y at which each starts.
     fn visible(&mut self, doc: &Document) -> Vec<(usize, f32)> {
         let mut line = self.scroll.line;
@@ -527,6 +532,29 @@ impl View {
                 let Vector2 { x, y } = paragraph.caret(byte(chars.end), false);
                 let newline = Rect::from_xywh(x, y, NEWLINE_WIDTH, paragraph.line_height);
                 rects.push(newline.offset(left, top));
+            }
+        }
+        rects
+    }
+
+    /// Where the errors of some visible lines are, given as bytes in each line.
+    pub fn error_rects(
+        &mut self,
+        doc: &Document,
+        lines: &[(usize, Vec<Range<usize>>)],
+    ) -> Vec<Rect> {
+        let left = self.left();
+        let mut rects = Vec::new();
+        for (line, top) in self.visible(doc) {
+            let Some((_, errors)) = lines.iter().find(|(with_errors, _)| *with_errors == line)
+            else {
+                continue;
+            };
+            let top = self.snap(top);
+            self.paragraph(doc, line);
+            if let Some(paragraph) = self.paragraphs.get_mut(&line) {
+                let found = paragraph.error_rects(errors).iter();
+                rects.extend(found.map(|rect| rect.offset(left, top)));
             }
         }
         rects

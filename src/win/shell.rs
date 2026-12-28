@@ -8,7 +8,9 @@ use super::app::{
 };
 use super::frame;
 use super::jump::JumpList;
+use super::menu::Menu;
 use super::paint::Painter;
+use super::spell::WM_SPELLING;
 use super::system::{self, Request, Trace};
 use super::tray::{Tray, TrayChoice, WM_TRAY};
 use super::tsf::TextInput;
@@ -45,6 +47,15 @@ const CLIENT: TRACKMOUSEEVENT_FLAGS = TRACKMOUSEEVENT_FLAGS(0);
 const WM_COLORS: u32 = WM_APP + 1;
 /// The Enter key or the space bar on the tray icon.
 const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
+
+enum TextChoice {
+    Correct(String),
+    Learn,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
 
 pub enum Command {
     Act(Action),
@@ -83,6 +94,8 @@ pub enum Command {
     /// Opens the quick note in the big window.
     OpenFullSize,
     TrayMenu,
+    /// Opens the menu of the text at a point of the client area, or at the caret.
+    TextMenu(Option<Vector2>),
     /// Does what another start of Minching was for.
     Serve(Request),
     Close,
@@ -446,6 +459,7 @@ impl Shell {
                 self.follow(path.map(Choice::TakeOver));
             }
             Command::TrayMenu => self.ask_tray(),
+            Command::TextMenu(at) => self.ask_text(at),
             Command::Serve(Request::QuickNote) => self.queue(Command::QuickNote),
             Command::Serve(Request::Today) => {
                 self.come_forward();
@@ -678,6 +692,7 @@ impl Shell {
                 Ok(())
             }));
         self.is_ready.set(true);
+        self.with(App::check_spelling);
     }
 
     pub fn is_ready(&self) -> bool {
@@ -748,6 +763,69 @@ impl Shell {
                 keys.label()
             );
             self.with(|app| app.set_notice(notice));
+        }
+    }
+
+    fn ask_text(&self, at: Option<Vector2>) {
+        self.end_composition();
+        let word = self.with(|app| app.open_menu(at)).flatten();
+        let mut suggestions = Vec::new();
+        if let Some((_, word)) = &word {
+            suggestions = self
+                .with(|app| app.suggest_spelling(word))
+                .unwrap_or_default();
+        }
+        let Ok(mut menu) = Menu::new() else { return };
+        if word.is_some() {
+            if suggestions.is_empty() {
+                menu.add("No suggestions", None, false);
+            }
+            for suggestion in suggestions {
+                menu.add(
+                    &suggestion,
+                    Some(TextChoice::Correct(suggestion.clone())),
+                    false,
+                );
+            }
+            menu.separate();
+            menu.add("Add to dictionary", Some(TextChoice::Learn), false);
+            menu.separate();
+        }
+        let selected = self.with(|app| !app.selection().range().is_empty()) == Some(true);
+        let choice = |choice: TextChoice| selected.then_some(choice);
+        menu.add("Cut\tCtrl+X", choice(TextChoice::Cut), false);
+        menu.add("Copy\tCtrl+C", choice(TextChoice::Copy), false);
+        menu.add("Paste\tCtrl+V", Some(TextChoice::Paste), false);
+        menu.separate();
+        menu.add("Select all\tCtrl+A", Some(TextChoice::SelectAll), false);
+
+        let at = at.or_else(|| {
+            let caret = self.with(App::caret_rect).flatten()?;
+            Some(Vector2 {
+                x: caret.left,
+                y: caret.bottom,
+            })
+        });
+        let at = at.unwrap_or(Vector2 { x: 0.0, y: 0.0 });
+        let scale = frame::scale(self.hwnd);
+        let mut point = POINT {
+            x: (at.x * scale) as i32,
+            y: (at.y * scale) as i32,
+        };
+        let _ = unsafe { ClientToScreen(self.hwnd, &mut point) };
+        // The menu runs a message loop of its own, so nothing may be borrowed meanwhile.
+        match (menu.ask(self.hwnd, point), word) {
+            (Some(TextChoice::Correct(by)), Some((range, word))) => {
+                self.with(|app| app.correct(range, &word, &by));
+            }
+            (Some(TextChoice::Learn), Some((_, word))) => {
+                self.with(|app| app.learn_word(&word));
+            }
+            (Some(TextChoice::Cut), _) => self.queue(Command::Cut),
+            (Some(TextChoice::Copy), _) => self.queue(Command::Copy),
+            (Some(TextChoice::Paste), _) => self.queue(Command::Paste),
+            (Some(TextChoice::SelectAll), _) => self.queue(Command::Act(Action::SelectAll)),
+            _ => {}
         }
     }
 
@@ -1056,7 +1134,13 @@ impl Shell {
         {
             trace.frame();
         }
-        self.with(|app| app.schedule_chrome());
+        self.with(|app| {
+            app.schedule_chrome();
+            // After the frame, which must not wait for this.
+            if self.is_ready.get() {
+                app.check_spelling();
+            }
+        });
     }
 
     fn resized(&self) {
@@ -1194,6 +1278,21 @@ impl Shell {
                 if let Some(notes) = self.with(|app| app.recent_notes()).flatten() {
                     self.jump.show(notes);
                 }
+            }
+            WM_SPELLING => {
+                let words = self.with(App::take_spelling).flatten();
+                if let (Some(words), Some(trace)) = (words, &self.trace) {
+                    trace.line(format_args!("misspelled {}", words.join("|")));
+                }
+            }
+            // By key, the point is -1.
+            WM_CONTEXTMENU if lparam.0 == -1 => self.queue(Command::TextMenu(None)),
+            WM_CONTEXTMENU => {
+                let at = frame::to_client_dips(hwnd, frame::point(lparam));
+                if at.y < 0.0 || self.with(|app| app.is_control(at)) == Some(true) {
+                    return None;
+                }
+                self.queue(Command::TextMenu(Some(at)));
             }
             WM_COLORS => self.colors_changed(),
             WM_SETTINGCHANGE => {

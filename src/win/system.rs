@@ -29,7 +29,8 @@ use windows::Win32::System::Memory::{
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::Performance::QueryPerformanceCounter;
 use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
+    RegSetKeyValueW,
 };
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
@@ -191,6 +192,28 @@ fn user_value(key: &str, name: &str) -> Option<String> {
     result.ok().ok()?;
     let end = text.iter().position(|&unit| unit == 0)?;
     Some(String::from_utf16_lossy(&text[..end]))
+}
+
+/// Whether the user wants misspelled words to be marked, from the typing settings of Windows.
+pub fn wants_spelling() -> bool {
+    let mut value = 1u32;
+    let mut size = size_of_val(&value) as u32;
+    let _ = unsafe {
+        let data = Some((&raw mut value).cast());
+        let key = w!("Software\\Microsoft\\TabletTip\\1.7");
+        let name = w!("EnableSpellchecking");
+        let size = Some(&raw mut size);
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key,
+            name,
+            RRF_RT_REG_DWORD,
+            None,
+            data,
+            size,
+        )
+    };
+    value != 0
 }
 
 fn set_user_value(key: &str, name: &str, value: &str) -> Result<()> {

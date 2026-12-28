@@ -1,0 +1,29 @@
+# The spell check of a note that mixes German and English. Windows takes about 12 minutes to install
+# the German dictionary, so this runs only when something that the test depends on changes.
+name: Languages
+
+on:
+  push:
+    paths:
+      - src/spelling.rs
+      - src/markdown.rs
+      - src/win/spell.rs
+      - Cargo.lock
+      - .github/workflows/languages.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  spelling:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: Add-WindowsCapability -Online -Name 'Language.Basic~~~de-DE~0.0.1.0'
+      - run: cargo test --locked --lib german_and_english -- --ignored
