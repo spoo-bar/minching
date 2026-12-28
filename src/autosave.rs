@@ -80,20 +80,24 @@ impl Autosaver {
         };
         Self {
             messages: Some(messages),
-            thread: Some(thread::spawn(move || run(&inbox, file))),
+            thread: Some(thread::spawn(move || SaveThread::new(file).run(&inbox))),
             sent: Cell::new(0),
         }
     }
+
     pub fn changed(&self, text: Rope) {
         self.sent.set(self.sent.get() + 1);
         self.send(Message::Changed(text));
     }
+
     pub fn finished(&self) {
         self.send(Message::Finished);
     }
+
     pub fn look(&self) {
         self.send(Message::Look);
     }
+
     #[must_use]
     pub fn accept(&self, offer: Offer) -> Option<String> {
         if offer.received != self.sent.get() {
@@ -107,6 +111,7 @@ impl Autosaver {
         self.send(Message::Accepted { format, version });
         Some(text)
     }
+
     pub fn flush(&self) -> io::Result<()> {
         let (reply, result) = mpsc::channel();
         self.send(Message::Flush(reply));
@@ -171,11 +176,14 @@ impl<R: Fn(FileEvent)> NoteFile<R> {
             return;
         }
         let lines = || text.lines().map(Cow::<str>::from);
-        let words = || {
-            let is_unnamed = store::is_unnamed_quick_note(&self.path);
-            is_unnamed.then(|| markdown::first_words(lines())).flatten()
-        };
-        if let Some(title) = markdown::title(lines()).or_else(words) {
+        let wanted = markdown::title(lines()).or_else(|| {
+            if store::is_unnamed_quick_note(&self.path) {
+                markdown::first_words(lines())
+            } else {
+                None
+            }
+        });
+        if let Some(title) = wanted {
             let Ok(path) = store::rename(&self.path, &title) else {
                 return;
             };
@@ -194,6 +202,12 @@ impl<R: Fn(FileEvent)> NoteFile<R> {
                 new: title,
             });
         }
+        self.unnamed = None;
+    }
+
+    fn accept(&mut self, format: FileFormat, version: Version) {
+        self.format = format;
+        self.version = Some(version);
         self.unnamed = None;
     }
 
@@ -243,81 +257,108 @@ impl Drop for LinkUpdates {
     }
 }
 
-fn run(inbox: &Receiver<Message>, mut file: NoteFile<impl Fn(FileEvent)>) {
-    let mut unsaved: Option<Unsaved> = None;
-    let mut look_due: Option<Instant> = None;
-    let mut received = 0;
-    let mut finished = false;
-    loop {
+struct SaveThread<R> {
+    file: NoteFile<R>,
+    unsaved: Option<Unsaved>,
+    look_due: Option<Instant>,
+    texts_received: u64,
+    naming_due: bool,
+}
+
+impl<R: Fn(FileEvent)> SaveThread<R> {
+    fn new(file: NoteFile<R>) -> Self {
+        Self {
+            file,
+            unsaved: None,
+            look_due: None,
+            texts_received: 0,
+            naming_due: false,
+        }
+    }
+
+    fn run(mut self, inbox: &Receiver<Message>) {
+        loop {
+            match self.next_message(inbox) {
+                Ok(Message::Changed(text)) => self.text_changed(text),
+                Ok(Message::Look) => {
+                    self.look_due
+                        .get_or_insert_with(|| Instant::now() + LOOK_AFTER);
+                }
+                Ok(Message::Accepted { format, version }) => self.file.accept(format, version),
+                Ok(Message::Finished) => {
+                    self.naming_due = true;
+                    if self.unsaved.is_none() {
+                        let _ = self.save_or_look_then_name();
+                    }
+                }
+                Ok(Message::Flush(reply)) => {
+                    self.naming_due = true;
+                    let result = self.save_or_look_then_name();
+                    self.file.links = LinkUpdates::default();
+                    let _ = reply.send(result);
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    let _ = self.save_or_look_then_name();
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.naming_due = true;
+                    let _ = self.save_or_look_then_name();
+                    return;
+                }
+            }
+        }
+    }
+
+    fn next_message(&self, inbox: &Receiver<Message>) -> Result<Message, RecvTimeoutError> {
+        let save_due = self.unsaved.as_ref().map(|unsaved| unsaved.due);
+        let Some(due) = save_due.or(self.look_due) else {
+            return inbox.recv().map_err(RecvTimeoutError::from);
+        };
         let now = Instant::now();
-        let due = unsaved.as_ref().map(|unsaved| unsaved.due).or(look_due);
-        let message = match due {
-            None => inbox.recv().map_err(RecvTimeoutError::from),
-            Some(due) if due <= now => Err(RecvTimeoutError::Timeout),
-            Some(due) => inbox.recv_timeout(due - now),
-        };
-        let (reply, ended) = match message {
-            Ok(Message::Changed(text)) => {
-                received += 1;
-                file.unnamed = Some(text.clone());
-                let due =
-                    unsaved.map_or_else(|| Instant::now() + SAVE_AFTER, |unsaved| unsaved.due);
-                unsaved = Some(Unsaved { text, due });
-                continue;
-            }
-            Ok(Message::Finished) => {
-                finished = true;
-                if unsaved.is_some() {
-                    continue;
-                }
-                (None, false)
-            }
-            Ok(Message::Look) => {
-                look_due.get_or_insert_with(|| Instant::now() + LOOK_AFTER);
-                continue;
-            }
-            Ok(Message::Accepted { format, version }) => {
-                file.format = format;
-                file.version = Some(version);
-                file.unnamed = None;
-                continue;
-            }
-            Ok(Message::Flush(reply)) => {
-                finished = true;
-                (Some(reply), false)
-            }
-            Err(error) => {
-                let ended = error == RecvTimeoutError::Disconnected;
-                finished |= ended;
-                (None, ended)
-            }
-        };
-        let result = match unsaved.take() {
-            Some(Unsaved { text, .. }) => {
-                let result = file.save(&text);
-                if result.is_err() {
-                    let due = Instant::now() + RETRY_AFTER;
-                    unsaved = Some(Unsaved { text, due });
-                }
-                result
-            }
+        if due <= now {
+            return Err(RecvTimeoutError::Timeout);
+        }
+        inbox.recv_timeout(due - now)
+    }
+
+    fn text_changed(&mut self, text: Rope) {
+        self.texts_received += 1;
+        self.file.unnamed = Some(text.clone());
+        match &mut self.unsaved {
+            Some(unsaved) => unsaved.text = text,
             None => {
-                if look_due.take().is_some() && file.look(received).is_err() {
-                    look_due = Some(Instant::now() + RETRY_AFTER);
-                }
+                let due = Instant::now() + SAVE_AFTER;
+                self.unsaved = Some(Unsaved { text, due });
+            }
+        }
+    }
+
+    fn save_or_look_then_name(&mut self) -> io::Result<()> {
+        let result = match self.unsaved.take() {
+            Some(Unsaved { text, .. }) => self.save_or_retry_later(text),
+            None => {
+                self.look_if_due();
                 Ok(())
             }
         };
-        if finished && unsaved.is_none() {
-            finished = false;
-            file.name();
+        if self.unsaved.is_none() && std::mem::take(&mut self.naming_due) {
+            self.file.name();
         }
-        if let Some(reply) = reply {
-            file.links = LinkUpdates::default();
-            let _ = reply.send(result);
+        result
+    }
+
+    fn save_or_retry_later(&mut self, text: Rope) -> io::Result<()> {
+        let result = self.file.save(&text);
+        if result.is_err() {
+            let due = Instant::now() + RETRY_AFTER;
+            self.unsaved = Some(Unsaved { text, due });
         }
-        if ended {
-            return;
+        result
+    }
+
+    fn look_if_due(&mut self) {
+        if self.look_due.take().is_some() && self.file.look(self.texts_received).is_err() {
+            self.look_due = Some(Instant::now() + RETRY_AFTER);
         }
     }
 }
@@ -337,11 +378,13 @@ mod tests {
         let saver = Autosaver::start(&store::open_note(path.parent().unwrap()).unwrap(), report);
         (saver, statuses)
     }
+
     fn note() -> (TempDir, PathBuf) {
         let dir = tempdir().unwrap();
         let path = dir.path().join("Note.md");
         (dir, path)
     }
+
     fn is_failure(status: &FileEvent) -> bool {
         matches!(status, FileEvent::Failed(_))
     }

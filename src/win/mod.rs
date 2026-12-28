@@ -84,7 +84,7 @@ impl Minchu {
     pub fn start(options: Options) -> Result<Option<Self>> {
         let is_portable = options.state_dir.is_some();
         let state_dir = match options.state_dir {
-            Some(dir) => std::path::absolute(&dir).unwrap_or(dir),
+            Some(dir) => absolute(dir),
             None => system::known_folder(&FOLDERID_LocalAppData)?.join("Minchu"),
         };
         if options.quit {
@@ -95,16 +95,16 @@ impl Minchu {
         let is_hidden = wants_quick_note || options.tray && options.request.is_none();
         let comes_forward = !is_hidden && options.request.is_none();
         let Some(instance) = SingleInstance::claim(&state_dir, comes_forward) else {
-            if let Some(mut request) = options.request {
-                if let Request::File(file) = &mut request {
-                    *file = std::path::absolute(&file).unwrap_or(file.clone());
-                }
+            if let Some(request) = options.request {
+                let request = match request {
+                    Request::File(file) => Request::File(absolute(file)),
+                    request => request,
+                };
                 SingleInstance::hand_over(&state_dir, &request);
             }
             return Ok(None);
         };
-        let notes_dir = options.notes_dir;
-        let notes_dir = notes_dir.map(|dir| std::path::absolute(&dir).unwrap_or(dir));
+        let notes_dir = options.notes_dir.map(absolute);
         let mut jump_options = String::new();
         if is_portable {
             jump_options += &format!("--state-dir {} ", jump::quoted(&state_dir));
@@ -229,19 +229,23 @@ impl Minchu {
     pub fn hwnd(&self) -> HWND {
         self.main.shell.hwnd()
     }
+
     #[doc(hidden)]
     pub fn text(&self) -> String {
         let text = self.main.shell.with(|app| app.text().to_string());
         text.unwrap_or_default()
     }
+
     #[doc(hidden)]
     pub fn text_input(&self) -> Option<&TextInput> {
         self.main.shell.text_input()
     }
+
     #[doc(hidden)]
     pub fn search(&self) {
         self.main.shell.queue(Command::Search);
     }
+
     #[doc(hidden)]
     pub fn undo(&self) {
         self.main.shell.queue(Command::Act(Action::Undo));
@@ -284,6 +288,10 @@ impl Drop for ShellWindow {
     fn drop(&mut self) {
         self.destroy_window_while_shell_lives();
     }
+}
+
+fn absolute(path: PathBuf) -> PathBuf {
+    std::path::absolute(&path).unwrap_or(path)
 }
 
 fn open_window(title: &str) -> Result<(Window, impl FnOnce(&Rc<Shell>))> {

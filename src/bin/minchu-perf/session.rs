@@ -44,20 +44,25 @@ impl Scratch {
     pub fn new() -> Self {
         Self::with_notes(0)
     }
+
     pub fn with_notes(others: usize) -> Self {
         let name = format!("minchu-perf-{}-{others}", std::process::id());
         let dir = std::env::temp_dir().join(name);
         Self { dir, others }
     }
+
     pub fn state(&self) -> PathBuf {
         self.dir.join("state")
     }
+
     pub fn notes(&self) -> PathBuf {
         self.dir.join("notes")
     }
+
     fn note(&self) -> PathBuf {
         self.notes().join("Note.md")
     }
+
     pub fn reset(&self) -> Result<()> {
         if self.dir.exists() {
             fs::remove_dir_all(&self.dir)?;
@@ -413,7 +418,7 @@ pub fn press_keys(keys: &[VIRTUAL_KEY]) -> Result<()> {
     };
     let down = keys.iter().map(|key| event(key, KEYBD_EVENT_FLAGS(0)));
     let up = keys.iter().rev().map(|key| event(key, KEYEVENTF_KEYUP));
-    let events = Vec::from_iter(down.chain(up));
+    let events: Vec<_> = down.chain(up).collect();
     let sent = unsafe { SendInput(&events, size_of::<INPUT>() as i32) };
     if sent as usize != events.len() {
         return Err("Windows refused the simulated key press".into());

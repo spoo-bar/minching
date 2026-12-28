@@ -184,18 +184,17 @@ pub fn prepare(hwnd: HWND) -> Result<()> {
     unsafe { SetWindowPos(hwnd, None, 0, 0, 0, 0, flags) }
 }
 
+pub fn move_to(hwnd: HWND, place: RECT) -> Result<()> {
+    let (width, height) = (place.right - place.left, place.bottom - place.top);
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    unsafe { SetWindowPos(hwnd, None, place.left, place.top, width, height, flags) }
+}
+
 pub fn place_quick(hwnd: HWND, beside: HWND) -> Result<()> {
     let near = if beside.is_invalid() { hwnd } else { beside };
-    let flags = SWP_NOZORDER | SWP_NOACTIVATE;
     // The first move changes the window's scale to the one of that screen.
     for _ in 0..2 {
-        let RECT {
-            left,
-            top,
-            right,
-            bottom,
-        } = centered(near, QUICK_SIZE, scale(hwnd));
-        unsafe { SetWindowPos(hwnd, None, left, top, right - left, bottom - top, flags) }?;
+        move_to(hwnd, centered(near, QUICK_SIZE, scale(hwnd)))?;
     }
     Ok(())
 }
@@ -204,14 +203,7 @@ pub fn show(hwnd: HWND, placement: Option<WorkspacePlacement>) -> Result<()> {
     unsafe {
         prepare(hwnd)?;
         let Some(placement) = placement else {
-            let RECT {
-                left,
-                top,
-                right,
-                bottom,
-            } = centered(hwnd, FIRST_SIZE, scale(hwnd));
-            let flags = SWP_NOZORDER | SWP_NOACTIVATE;
-            SetWindowPos(hwnd, None, left, top, right - left, bottom - top, flags)?;
+            move_to(hwnd, centered(hwnd, FIRST_SIZE, scale(hwnd)))?;
             let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
             return Ok(());
         };

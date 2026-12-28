@@ -86,8 +86,9 @@ impl Paragraph {
             body.set_font_weight(..line.body, FontWeight::NORMAL);
             dimmed.push(0..line.body);
         }
+        let in_body = |range: Range<usize>| range.start - body_start..range.end - body_start;
         for (range, style) in line.spans {
-            let range = range.start - body_start..range.end - body_start;
+            let range = in_body(range);
             match style {
                 Style::Bold => body.set_font_weight(range, FontWeight::BOLD),
                 Style::Symbol => {
@@ -98,7 +99,7 @@ impl Paragraph {
         }
         let mut underlined = Vec::new();
         for tag in line.tags {
-            let tag = tag.start - body_start..tag.end - body_start;
+            let tag = in_body(tag);
             dimmed.push(tag.start..tag.start + 1);
             underlined.push(Underlined {
                 range: tag.start + 1..tag.end,
@@ -106,7 +107,7 @@ impl Paragraph {
             });
         }
         for link in line.links {
-            let link = link.start - body_start..link.end - body_start;
+            let link = in_body(link);
             dimmed.push(link.start - 2..link.start);
             dimmed.push(link.end..link.end + 2);
             underlined.push(Underlined {
