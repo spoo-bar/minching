@@ -84,6 +84,25 @@ pub fn title<L: AsRef<str>>(lines: impl IntoIterator<Item = L>) -> Option<String
     })
 }
 
+/// The first words of a note, for one without a heading.
+pub fn first_words<L: AsRef<str>>(lines: impl IntoIterator<Item = L>) -> Option<String> {
+    const LONGEST: usize = 50;
+    lines.into_iter().find_map(|line| {
+        let line = line.as_ref();
+        let mut words = String::new();
+        for word in line[Line::parse(line).body..].split_whitespace() {
+            if !words.is_empty() && words.chars().count() + 1 + word.chars().count() > LONGEST {
+                break;
+            }
+            if !words.is_empty() {
+                words.push(' ');
+            }
+            words += word;
+        }
+        (!words.is_empty()).then_some(words)
+    })
+}
+
 /// The hashtags with their `#`, outside of code and links.
 pub fn tags(text: &str) -> Vec<Range<usize>> {
     let mut code = CodeBlocks::default();
@@ -503,6 +522,20 @@ mod tests {
         assert_eq!(title("~~~\n```\n# no\n~~~\n# yes"), Some("yes".into()));
         assert_eq!(title("```\n# never closed"), None);
         assert_eq!(title("#tag\ntext"), None);
+    }
+
+    #[test]
+    fn the_first_words_stand_in_for_a_title() {
+        let words = |text: &str| first_words(text.lines());
+        assert_eq!(
+            words("\n  \n- [ ] ask  Jonas\nmore"),
+            Some("ask Jonas".into())
+        );
+        let long = "Ask Jonas if the shelf brackets hold 20 kg, and whether he can come";
+        let short = "Ask Jonas if the shelf brackets hold 20 kg, and";
+        assert_eq!(words(long), Some(short.into()));
+        assert_eq!(words(&"x".repeat(80)).unwrap().len(), 80);
+        assert_eq!(words(" \n"), None);
     }
 
     #[test]

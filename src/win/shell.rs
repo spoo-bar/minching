@@ -9,18 +9,21 @@ use super::app::{
 use super::frame;
 use super::paint::Painter;
 use super::system::{self, Trace};
+use super::tray::{Tray, TrayChoice, WM_TRAY};
 use super::tsf::TextInput;
 use super::view::{Fonts, LINE_HEIGHT};
 use crate::autosave::FileEvent;
 use crate::document::EditKind;
-use crate::settings::Settings;
+use crate::settings::{QuickNoteKeys, Settings};
+use crate::shortcut::Shortcut;
 use crate::store::{self, OpenNote};
 use crate::theme::{Mode, Palette};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::VecDeque;
 use std::io;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+use std::thread::{self, JoinHandle};
 use std::time::SystemTime;
 use windows::Foundation::TypedEventHandler;
 use windows::UI::ViewManagement::UISettings;
@@ -31,6 +34,7 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ValidateRect};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::NIN_SELECT;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, Error, Result};
 use windows_canvas::{GpuDevice, Vector2};
@@ -38,6 +42,8 @@ use windows_canvas::{GpuDevice, Vector2};
 const TIMER_DRAG: usize = 2;
 const CLIENT: TRACKMOUSEEVENT_FLAGS = TRACKMOUSEEVENT_FLAGS(0);
 const WM_COLORS: u32 = WM_APP + 1;
+/// The Enter key or the space bar on the tray icon.
+const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
 
 pub enum Command {
     Act(Action),
@@ -69,7 +75,74 @@ pub enum Command {
         later: bool,
     },
     FinishStart,
+    /// Opens the quick note, or brings it to the front.
+    QuickNote,
+    /// Shows the window with what was the quick note, if that has a file.
+    TakeOver(Option<PathBuf>),
+    /// Opens the quick note in the big window.
+    OpenFullSize,
+    TrayMenu,
     Close,
+    /// Ends the app. Without `ask`, also when a note cannot be saved.
+    Quit {
+        ask: bool,
+    },
+}
+
+/// What both windows use.
+#[derive(Clone)]
+pub struct Shared {
+    pub places: Rc<RefCell<Places>>,
+    pub graphics: Rc<Graphics>,
+    pub messages: Messages,
+    pub trace: Option<Trace>,
+}
+
+/// Messages with numbers that Windows chooses.
+#[derive(Clone, Copy)]
+pub struct Messages {
+    pub activate: u32,
+    pub quit: u32,
+    pub taskbar: u32,
+}
+
+/// The graphics device, made again after it was lost.
+pub struct Graphics {
+    /// The first one, which another thread makes while the window is set up.
+    first: Cell<Option<JoinHandle<Handover>>>,
+    device: RefCell<Option<GpuDevice>>,
+}
+
+pub struct Handover(Result<GpuDevice>);
+// SAFETY: Direct3D devices are free-threaded, and Direct2D's
+// single-threaded objects may change threads as long as only one uses them at a time.
+unsafe impl Send for Handover {}
+
+impl Graphics {
+    pub fn start() -> Self {
+        let first = thread::spawn(|| Handover(GpuDevice::new_or_warp()));
+        Self {
+            first: Cell::new(Some(first)),
+            device: RefCell::default(),
+        }
+    }
+
+    fn get(&self) -> Result<GpuDevice> {
+        let mut device = self.device.borrow_mut();
+        if let Some(device) = &*device {
+            return Ok(device.clone());
+        }
+        let new = match self.first.take() {
+            Some(first) => first.join().map_or(Err(E_FAIL.into()), |first| first.0)?,
+            None => GpuDevice::new_or_warp()?,
+        };
+        *device = Some(new.clone());
+        Ok(new)
+    }
+
+    fn forget(&self) {
+        self.device.replace(None);
+    }
 }
 
 pub struct Places {
@@ -78,6 +151,8 @@ pub struct Places {
     /// From the command line. Wins over the settings.
     pub notes_dir: Option<PathBuf>,
     pub default_notes_dir: PathBuf,
+    /// The settings are not in their usual place, so this copy must not change how Windows starts.
+    pub is_portable: bool,
 }
 
 impl Places {
@@ -89,17 +164,32 @@ impl Places {
             .clone()
     }
 
-    fn open_note(&self) -> io::Result<(OpenNote, String)> {
+    fn folder_name(&self) -> String {
         let folder = self.notes_dir();
-        let name = if folder == self.default_notes_dir {
+        if folder == self.default_notes_dir {
             "Documents\\Notes".into()
         } else {
             folder.display().to_string()
-        };
-        Ok((
-            store::open_last_note(&folder, self.settings.last_note.as_deref())?,
-            name,
-        ))
+        }
+    }
+
+    fn open_note(&self) -> io::Result<(OpenNote, String)> {
+        let last = self.settings.last_note.as_deref();
+        let note = store::open_last_note(&self.notes_dir(), last)?;
+        Ok((note, self.folder_name()))
+    }
+
+    fn can_start_with_windows(&self) -> bool {
+        !self.is_portable && !system::is_packaged()
+    }
+
+    /// Changes the settings and keeps them for the next start.
+    fn change_settings(&mut self, change: impl FnOnce(&mut Settings)) {
+        let before = self.settings.clone();
+        change(&mut self.settings);
+        if self.settings != before {
+            let _ = self.settings.save(&self.settings_file);
+        }
     }
 }
 
@@ -110,11 +200,25 @@ struct Click {
     count: u32,
 }
 
+/// A window with a note in it: the main one, or the small one for a quick note. Only the main one
+/// looks after the tray and the settings.
 pub struct Shell {
     hwnd: HWND,
+    is_quick: bool,
+    /// The main window's quick note, and the other way round.
+    other: RefCell<Weak<Shell>>,
+    tray: RefCell<Option<Tray>>,
+    /// The window has been on the screen, so it is set up.
+    was_shown: Cell<bool>,
+    /// Everything that comes after the first frame is running.
+    is_ready: Cell<bool>,
+    has_background: Cell<bool>,
+    /// The app that was in front before the quick note.
+    returns_to: Cell<HWND>,
     app: RefCell<App>,
     painter: RefCell<Option<Painter>>,
-    places: RefCell<Places>,
+    places: Rc<RefCell<Places>>,
+    graphics: Rc<Graphics>,
     text_input: OnceCell<TextInput>,
     commands: RefCell<VecDeque<Command>>,
     /// The main loop is dispatching a message and will look at the queue afterwards.
@@ -128,31 +232,43 @@ pub struct Shell {
     placing: Cell<bool>,
     colors: UISettings,
     mode: Cell<Mode>,
-    activate_message: u32,
+    messages: Messages,
     trace: Option<Trace>,
 }
 
 impl Shell {
-    pub fn new(
-        hwnd: HWND,
-        fonts: Fonts,
-        places: Places,
-        activate_message: u32,
-        trace: Option<Trace>,
-    ) -> Result<Self> {
+    pub fn new(hwnd: HWND, is_quick: bool, fonts: Fonts, shared: Shared) -> Result<Self> {
+        let Shared {
+            places,
+            graphics,
+            messages,
+            trace,
+        } = shared;
         let colors = UISettings::new()?;
         let (mode, accent) = system::appearance(&colors)?;
         let palette = Palette::new(mode, &accent);
         let reduced_motion = !colors.AnimationsEnabled().unwrap_or(true);
-        let (note, folder) = places
-            .open_note()
-            .map_err(|error| Error::new(E_FAIL, error.to_string()))?;
-        let app = App::new(hwnd, fonts, palette, reduced_motion, note, folder);
+        let (note, folder) = if is_quick {
+            let places = places.borrow();
+            (store::quick_note(&places.notes_dir()), places.folder_name())
+        } else {
+            let opened = places.borrow().open_note();
+            opened.map_err(|error| Error::new(E_FAIL, error.to_string()))?
+        };
+        let app = App::new(hwnd, is_quick, fonts, palette, reduced_motion, note, folder);
         let shell = Self {
             hwnd,
+            is_quick,
+            other: RefCell::default(),
+            tray: RefCell::default(),
+            was_shown: Cell::new(false),
+            is_ready: Cell::new(false),
+            has_background: Cell::new(false),
+            returns_to: Cell::new(HWND::default()),
             app: RefCell::new(app),
             painter: RefCell::default(),
-            places: RefCell::new(places),
+            places,
+            graphics,
             text_input: OnceCell::new(),
             commands: RefCell::default(),
             dispatching: Cell::new(false),
@@ -163,13 +279,17 @@ impl Shell {
             placing: Cell::new(false),
             colors,
             mode: Cell::new(mode),
-            activate_message,
+            messages,
             trace,
         };
         shell.apply_mode();
         if let Some(trace) = &shell.trace {
-            trace.line(format_args!("window {}", hwnd.0 as usize));
-            trace.colors(mode, palette.caret);
+            if is_quick {
+                trace.line(format_args!("quick {}", hwnd.0 as usize));
+            } else {
+                trace.line(format_args!("window {}", hwnd.0 as usize));
+                trace.colors(mode, palette.caret);
+            }
         }
         Ok(shell)
     }
@@ -230,6 +350,18 @@ impl Shell {
     }
 
     fn run(self: &Rc<Self>, command: Command) {
+        let needs_main_window = matches!(
+            command,
+            Command::Search
+                | Command::CtrlEnter
+                | Command::FollowAt(_)
+                | Command::Previous
+                | Command::Today
+                | Command::Day { .. }
+        );
+        if self.is_quick && needs_main_window {
+            return;
+        }
         match command {
             Command::Act(action) => self.act(action),
             Command::Copy => {
@@ -246,12 +378,7 @@ impl Shell {
                 }
             }
             Command::ChooseFolder => self.choose_folder(),
-            Command::ComeForward => unsafe {
-                if IsIconic(self.hwnd).as_bool() {
-                    let _ = ShowWindow(self.hwnd, SW_RESTORE);
-                }
-                let _ = SetForegroundWindow(self.hwnd);
-            },
+            Command::ComeForward => self.come_forward(),
             Command::TakeFileEvents => self.take_file_events(),
             Command::Enter => match self.with(|app| (app.searching(), app.choose(None))) {
                 Some((true, choice)) => self.follow(choice),
@@ -268,6 +395,20 @@ impl Shell {
                 self.end_composition();
                 self.with(App::open_search);
             }
+            Command::Back if self.is_quick => self.finish_quick_note(false),
+            Command::OpenFullSize if self.is_quick => self.finish_quick_note(true),
+            Command::OpenFullSize => {}
+            Command::QuickNote => {
+                if let Some(quick) = self.other() {
+                    quick.show_quick_note();
+                }
+            }
+            Command::TakeOver(path) => {
+                self.come_forward();
+                self.follow(path.map(Choice::TakeOver));
+            }
+            Command::TrayMenu => self.ask_tray(),
+            Command::Quit { ask } => self.quit(ask),
             Command::Back => {
                 self.end_composition();
                 self.with(|app| {
@@ -361,6 +502,7 @@ impl Shell {
             }
             Choice::Create(title) => (store::create(&dir, &title), true),
             Choice::Open(path) => (store::open_path(&path), false),
+            Choice::TakeOver(path) => (store::open_path(&path), true),
             // The caret goes to the end, where the day goes on.
             Choice::Today => {
                 let title = system::day_title(today);
@@ -416,16 +558,16 @@ impl Shell {
 
     /// The next launch opens the same note.
     fn remember_note(&self) {
+        if self.is_quick {
+            return;
+        }
         let (Some(Some(name)), Ok(mut places)) = (
             self.with(|app| app.note_name()),
             self.places.try_borrow_mut(),
         ) else {
             return;
         };
-        if places.settings.last_note.as_ref() != Some(&name) {
-            places.settings.last_note = Some(name);
-            let _ = places.settings.save(&places.settings_file);
-        }
+        places.change_settings(|settings| settings.last_note = Some(name));
     }
 
     fn copy_selection(&self) -> bool {
@@ -471,10 +613,10 @@ impl Shell {
         if let Ok(input) = TextInput::activate(self) {
             let _ = self.text_input.set(input);
         }
-        self.with(|app| {
-            app.keep_watch();
-            app.read_library();
-        });
+        self.with(App::keep_watch);
+        if self.has_background.get() {
+            self.with(App::read_library);
+        }
         let window = Postbox(self.hwnd);
         let _ = self
             .colors
@@ -482,23 +624,273 @@ impl Shell {
                 window.post(WM_COLORS);
                 Ok(())
             }));
+        self.is_ready.set(true);
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.is_ready.get()
+    }
+
+    fn other(&self) -> Option<Rc<Self>> {
+        self.other.borrow().upgrade()
+    }
+
+    /// Sets up the tray and the keys for a quick note, once the main window needs nothing more.
+    pub fn start_background(self: &Rc<Self>, quick: Option<&Rc<Self>>) {
+        if let Some(quick) = quick {
+            self.other.replace(Rc::downgrade(quick));
+            quick.other.replace(Rc::downgrade(self));
+            quick.finish_start();
+            // Drawing for the first time takes longest, so that is done before the keys are
+            // pressed.
+            quick.place_quick_note(HWND::default());
+            let _ = quick.render();
+        }
+        self.tray.replace(Tray::new(self.hwnd));
+        let Ok(mut places) = self.places.try_borrow_mut() else {
+            return;
+        };
+        if places.can_start_with_windows() {
+            places.change_settings(|settings| {
+                settings.start_with_windows.get_or_insert(true);
+            });
+            if places.settings.start_with_windows == Some(true) {
+                // Again at every start, because the exe may have moved.
+                let _ = system::start_with_windows(true);
+            }
+        }
+        let keys = places.settings.quick_note.0;
+        drop(places);
+        self.use_keys(keys);
         if let Some(trace) = &self.trace {
             trace.line(format_args!("ready"));
         }
+        self.has_background.set(true);
+        // In the tray, nothing needs the other notes before the window opens.
+        if self.is_ready.get() {
+            self.with(App::read_library);
+        }
     }
 
-    fn close(&self) {
-        if let Some(input) = self.text_input() {
-            input.end_composition();
+    /// Opens a quick note with these keys from now on.
+    fn use_keys(&self, keys: Option<Shortcut>) {
+        const ID: i32 = 1;
+        let _ = unsafe { UnregisterHotKey(Some(self.hwnd), ID) };
+        let Some(keys) = keys else { return };
+        let held = [
+            (keys.ctrl, MOD_CONTROL),
+            (keys.alt, MOD_ALT),
+            (keys.shift, MOD_SHIFT),
+            (keys.win, MOD_WIN),
+        ];
+        let held = held
+            .into_iter()
+            .filter(|(is_held, _)| *is_held)
+            .fold(MOD_NOREPEAT, |all, (_, key)| all | key);
+        if unsafe { RegisterHotKey(Some(self.hwnd), ID, held, keys.key.into()) }.is_err() {
+            let notice = format!(
+                "Another app uses {}. Right-click the Minching icon beside the clock to choose \
+                 other keys.",
+                keys.label()
+            );
+            self.with(|app| app.set_notice(notice));
         }
-        if let Some(Err(error)) = self.with(|app| app.flush())
-            && !system::confirm_close(self.hwnd, &error.to_string())
+    }
+
+    fn ask_tray(&self) {
+        let (keys, starts) = {
+            let places = self.places.borrow();
+            let starts = places.settings.start_with_windows == Some(true);
+            let starts = places.can_start_with_windows().then_some(starts);
+            (places.settings.quick_note.0, starts)
+        };
+        // The menu runs a message loop of its own, so nothing may be borrowed meanwhile.
+        let Some(tray) = self.tray.take() else { return };
+        let choice = tray.ask(keys, starts);
+        self.tray.replace(Some(tray));
+        match choice {
+            Some(TrayChoice::Open) => self.queue(Command::ComeForward),
+            Some(TrayChoice::QuickNote) => self.queue(Command::QuickNote),
+            Some(TrayChoice::Keys(keys)) => {
+                let mut places = self.places.borrow_mut();
+                places.change_settings(|settings| settings.quick_note = QuickNoteKeys(keys));
+                drop(places);
+                self.use_keys(keys);
+            }
+            Some(TrayChoice::StartWithWindows(start)) => {
+                if system::start_with_windows(start).is_ok() {
+                    let mut places = self.places.borrow_mut();
+                    places.change_settings(|settings| settings.start_with_windows = Some(start));
+                }
+            }
+            Some(TrayChoice::Quit) => self.queue(Command::Quit { ask: true }),
+            None => {}
+        }
+    }
+
+    /// Shows the main window, wherever it is.
+    fn come_forward(&self) {
+        if !self.was_shown.get() {
+            // Minching started without a window, maybe long ago.
+            let opened = self.places.borrow().open_note();
+            if let Ok((note, folder)) = opened {
+                self.with(|app| app.open_note(&note, folder));
+            }
+            let _ = self.show();
+        } else if !unsafe { IsWindowVisible(self.hwnd) }.as_bool() {
+            self.appear();
+        }
+        unsafe {
+            if IsIconic(self.hwnd).as_bool() {
+                let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(self.hwnd);
+        }
+    }
+
+    /// Shows a hidden window with a frame that is already drawn, in front of all others.
+    ///
+    /// Windows takes about 13 ms to give a window the focus, so the window is on the screen before
+    /// that. Until it is in front, only a topmost window is sure to be above the others.
+    fn appear(&self) {
+        self.cloak(true);
+        self.move_to(HWND_TOPMOST, SWP_SHOWWINDOW);
+        // Its first frame has a caret, although the focus is still to come.
+        self.with(|app| app.focused = true);
+        let drawn = self.render();
+        self.cloak(false);
+        if drawn.is_ok()
+            && let Some(trace) = &self.trace
         {
+            trace.frame();
+        }
+        let _ = unsafe { SetForegroundWindow(self.hwnd) };
+        self.move_to(HWND_NOTOPMOST, SET_WINDOW_POS_FLAGS(0));
+        // Without the focus after all, there must be no caret.
+        let focused = unsafe { GetFocus() } == self.hwnd;
+        self.with(|app| {
+            if app.focused != focused {
+                app.focused = focused;
+                app.redraw();
+            }
+        });
+    }
+
+    /// Changes only what is in front of the window, and what `flags` say.
+    fn move_to(&self, place: HWND, flags: SET_WINDOW_POS_FLAGS) {
+        let flags = flags | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        let _ = unsafe { SetWindowPos(self.hwnd, Some(place), 0, 0, 0, 0, flags) };
+    }
+
+    fn show_quick_note(&self) {
+        if unsafe { IsWindowVisible(self.hwnd) }.as_bool() {
+            let _ = unsafe { SetForegroundWindow(self.hwnd) };
             return;
         }
+        let front = unsafe { GetForegroundWindow() };
+        self.returns_to.set(front);
+        let dir = self.places.borrow().notes_dir();
+        if self.with(|app| app.is_in(&dir)) != Some(true) {
+            self.start_quick_note();
+        }
+        self.place_quick_note(front);
+        self.appear();
+        self.wake();
+    }
+
+    fn place_quick_note(&self, beside: HWND) {
+        self.placing.set(true);
+        let _ = frame::place_quick(self.hwnd, beside);
+        self.placing.set(false);
+    }
+
+    /// Starts with an empty note, in the folder that is used now.
+    fn start_quick_note(&self) {
+        let places = self.places.borrow();
+        let (note, folder) = (store::quick_note(&places.notes_dir()), places.folder_name());
+        drop(places);
+        self.with(|app| app.open_note(&note, folder));
+    }
+
+    /// Saves the quick note and hides its window, or keeps that open if the note cannot be saved.
+    fn finish_quick_note(&self, open_full_size: bool) {
+        self.end_composition();
+        let saved = self.with(|app| app.flush().is_ok());
         self.take_file_events();
-        self.save_placement();
-        let _ = unsafe { DestroyWindow(self.hwnd) };
+        if saved != Some(true) {
+            return;
+        }
+        let path = self.with(|app| app.note_path()).flatten();
+        self.start_quick_note();
+        if let Some(path) = &path {
+            self.with(|app| app.forget(path));
+        }
+        if open_full_size && let Some(main) = self.other() {
+            main.queue(Command::TakeOver(path));
+        } else {
+            let _ = unsafe { SetForegroundWindow(self.returns_to.get()) };
+        }
+        let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+    }
+
+    /// Saves everything. `false` if that failed and the user wants to stay.
+    fn save_all(&self, ask: bool) -> bool {
+        self.end_composition();
+        if let Some(Err(error)) = self.with(|app| app.flush())
+            && ask
+            && !system::confirm_close(self.hwnd, &error.to_string())
+        {
+            return false;
+        }
+        self.take_file_events();
+        if !self.is_quick && self.was_shown.get() {
+            self.save_placement();
+        }
+        true
+    }
+
+    /// Closes the window. Minching goes on running in the tray.
+    fn close(&self) {
+        if self.is_quick {
+            return self.finish_quick_note(false);
+        }
+        if !self.save_all(true) {
+            return;
+        }
+        if self.tray.borrow().is_none() {
+            // Without an icon there would be no way to quit.
+            return self.quit(true);
+        }
+        let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+        // It takes memory, and drawing makes a new one.
+        self.painter.replace(None);
+        self.tell_about_tray();
+    }
+
+    /// Says once that closing the window does not quit.
+    fn tell_about_tray(&self) {
+        let mut places = self.places.borrow_mut();
+        if places.settings.knows_tray || places.is_portable {
+            return;
+        }
+        places.change_settings(|settings| settings.knows_tray = true);
+        let text = match places.settings.quick_note.0 {
+            Some(keys) => format!(
+                "{} opens a quick note from any app. To quit, right-click this icon.",
+                keys.label()
+            ),
+            None => "To quit, right-click this icon.".into(),
+        };
+        if let Some(tray) = &*self.tray.borrow() {
+            tray.tell("Minching is still running", &text);
+        }
+    }
+
+    fn quit(&self, ask: bool) {
+        let quick_is_saved = self.other().is_none_or(|quick| quick.save_all(ask));
+        if quick_is_saved && self.save_all(ask) {
+            let _ = unsafe { DestroyWindow(self.hwnd) };
+        }
     }
 
     fn save_placement(&self) {
@@ -506,10 +898,7 @@ impl Shell {
             return;
         };
         let placement = frame::placement(self.hwnd);
-        if placement != places.settings.placement {
-            places.settings.placement = placement;
-            let _ = places.settings.save(&places.settings_file);
-        }
+        places.change_settings(|settings| settings.placement = placement);
     }
 
     fn apply_mode(&self) {
@@ -529,13 +918,14 @@ impl Shell {
         self.mode.set(mode);
         self.apply_mode();
         self.with(|app| app.redraw());
-        if let Some(trace) = &self.trace {
+        if let Some(trace) = self.trace.as_ref().filter(|_| !self.is_quick) {
             trace.colors(mode, palette.caret);
         }
     }
 
-    /// Shows the window with its first frame already drawn.
-    pub fn show(&self, device: impl FnOnce() -> Result<GpuDevice>) -> Result<()> {
+    /// Shows the main window for the first time, with its first frame already drawn.
+    pub fn show(&self) -> Result<()> {
+        self.was_shown.set(true);
         let placement = self.places.borrow().settings.placement;
         // A cloaked window is shown as far as focus and size go, but not on the screen. That
         // avoids a flash of an empty window.
@@ -544,8 +934,6 @@ impl Shell {
         frame::show(self.hwnd, placement)?;
         self.placing.set(false);
         self.with(App::go_to_end);
-        let painter = Painter::new(&device()?, self.hwnd)?;
-        self.painter.replace(Some(painter));
         self.render()?;
         self.cloak(false);
         if let Some(trace) = &self.trace {
@@ -575,8 +963,14 @@ impl Shell {
         let mut result = Ok(());
         for _ in 0..2 {
             if painter.is_none() {
-                let device = GpuDevice::new_or_warp()?;
-                *painter = Some(Painter::new(&device, self.hwnd)?);
+                match Painter::new(&self.graphics.get()?, self.hwnd) {
+                    Ok(new) => *painter = Some(new),
+                    Err(error) => {
+                        result = Err(error);
+                        self.graphics.forget();
+                        continue;
+                    }
+                }
             }
             let drawn = match &mut *painter {
                 Some(painter) => self.with(|app| painter.draw(app)),
@@ -588,6 +982,7 @@ impl Shell {
                 Some(Err(error)) => result = Err(error),
             }
             *painter = None;
+            self.graphics.forget();
         }
         result
     }
@@ -654,7 +1049,7 @@ impl Shell {
     pub fn on_message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
         let hwnd = self.hwnd;
         match message {
-            WM_NCHITTEST => return Some(frame::hit_test(hwnd, wparam, lparam)),
+            WM_NCHITTEST => return Some(frame::hit_test(hwnd, !self.is_quick, wparam, lparam)),
             WM_GETMINMAXINFO => frame::limit_size(hwnd, lparam),
             WM_ERASEBKGND => return Some(1),
             WM_PAINT => self.paint(),
@@ -745,6 +1140,20 @@ impl Shell {
                 return None;
             }
 
+            WM_HOTKEY => self.queue(Command::QuickNote),
+            WM_TRAY => match lparam.0 as u32 & 0xFFFF {
+                WM_CONTEXTMENU => self.queue(Command::TrayMenu),
+                // By mouse, or by key.
+                NIN_SELECT | NIN_KEYSELECT => self.queue(Command::ComeForward),
+                _ => {}
+            },
+            _ if message == self.messages.taskbar && !self.is_quick => {
+                let added = self.tray.borrow().as_ref().map(Tray::add);
+                if added.is_none() && self.is_ready.get() {
+                    self.tray.replace(Tray::new(self.hwnd));
+                }
+            }
+
             WM_CLOSE => self.queue(Command::Close),
             WM_QUERYENDSESSION => {
                 // Windows then shows this app as the one that prevents the shutdown.
@@ -754,7 +1163,10 @@ impl Shell {
             WM_ENDSESSION if wparam.0 != 0 => {
                 self.with(|app| app.flush());
                 self.take_file_events();
-                self.save_placement();
+                if !self.is_quick {
+                    // An installer ends Minching like this to replace its exe.
+                    self.queue(Command::Quit { ask: false });
+                }
             }
             WM_DESTROY => {
                 if let Some(input) = self.text_input() {
@@ -763,9 +1175,17 @@ impl Shell {
                 if let Ok(mut painter) = self.painter.try_borrow_mut() {
                     *painter = None;
                 }
-                unsafe { PostQuitMessage(0) };
+                self.tray.replace(None);
+                if !self.is_quick {
+                    unsafe { PostQuitMessage(0) };
+                }
             }
-            _ if message == self.activate_message => self.queue(Command::ComeForward),
+            _ if message == self.messages.activate && !self.is_quick => {
+                self.queue(Command::ComeForward);
+            }
+            _ if message == self.messages.quit && !self.is_quick => {
+                self.queue(Command::Quit { ask: true });
+            }
             _ => return None,
         }
         Some(0)
@@ -982,6 +1402,7 @@ fn key_command(key: WPARAM) -> Option<Command> {
         (VK_K, true, false) => Command::Search,
         (VK_D, true, false) => Command::Today,
         (VK_ESCAPE, false, false) => Command::Back,
+        (VK_O, true, false) => Command::OpenFullSize,
         (VK_RETURN, true, false) => Command::CtrlEnter,
         (VK_A, true, false) => Command::Act(Action::SelectAll),
         (VK_Z, true, false) => Command::Act(Action::Undo),

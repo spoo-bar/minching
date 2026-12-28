@@ -5,13 +5,14 @@ mod paragraph;
 mod search;
 mod shell;
 mod system;
+mod tray;
 mod tsf;
 mod view;
 mod watch;
 
 use app::Action;
-use shell::{Command, Places, Shell};
-use std::cell::OnceCell;
+use shell::{Command, Graphics, Messages, Places, Shared, Shell};
+use std::cell::{OnceCell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::thread;
@@ -22,7 +23,6 @@ use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::Shell::{FOLDERID_Documents, FOLDERID_LocalAppData};
 use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG};
 use windows::core::{Error, Result};
-use windows_canvas::GpuDevice;
 use windows_window::Window;
 
 use crate::settings::Settings;
@@ -32,6 +32,10 @@ pub struct Options {
     pub state_dir: Option<PathBuf>,
     pub notes_dir: Option<PathBuf>,
     pub trace: bool,
+    /// Starts without a window, which is how Windows starts Minching.
+    pub tray: bool,
+    /// Ends the Minching that is running, and does nothing else.
+    pub quit: bool,
 }
 
 impl Options {
@@ -43,6 +47,8 @@ impl Options {
                 Some("--state-dir") => options.state_dir = args.next().map(PathBuf::from),
                 Some("--notes-dir") => options.notes_dir = args.next().map(PathBuf::from),
                 Some("--trace") => options.trace = true,
+                Some("--tray") => options.tray = true,
+                Some("--quit") => options.quit = true,
                 _ => {}
             }
         }
@@ -58,32 +64,36 @@ pub fn run() {
     }
 }
 
-struct Handover(Result<GpuDevice>);
-// SAFETY: Direct3D devices are free-threaded, and Direct2D's
-// single-threaded objects may change threads as long as only one uses them at a time.
-unsafe impl Send for Handover {}
-
 /// The running app.
 pub struct Minching {
-    // Dropped first, because the shell cleans up while its window is destroyed.
+    // The windows are dropped first, because each shell cleans up while its window is destroyed.
+    quick: OnceCell<(Window, Rc<Shell>)>,
     _window: Window,
     shell: Rc<Shell>,
+    fonts: view::Fonts,
+    shared: Shared,
     _instance: SingleInstance,
     _running: HANDLE,
 }
 
 impl Minching {
-    /// Opens the window with the note in it. `None` when another process already shows it.
+    /// Opens the window with the note in it, or only the tray icon. `None` when another process
+    /// uses the same settings, or to end that process.
     pub fn start(options: Options) -> Result<Option<Self>> {
+        let is_portable = options.state_dir.is_some();
         let state_dir = match options.state_dir {
             Some(dir) => dir,
             None => system::known_folder(&FOLDERID_LocalAppData)?.join("Minching"),
         };
-        let Some(instance) = SingleInstance::claim(&state_dir) else {
+        if options.quit {
+            SingleInstance::ask_to_quit(&state_dir);
+            return Ok(None);
+        }
+        let Some(instance) = SingleInstance::claim(&state_dir, !options.tray) else {
             return Ok(None);
         };
         // These two take the longest, so they run beside everything else.
-        let device = thread::spawn(|| Handover(GpuDevice::new_or_warp()));
+        let graphics = Rc::new(Graphics::start());
         let fonts = thread::spawn(view::Fonts::load);
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
 
@@ -96,34 +106,57 @@ impl Minching {
             settings_file,
             notes_dir: options.notes_dir,
             default_notes_dir: system::known_folder(&FOLDERID_Documents)?.join("Notes"),
+            is_portable,
+        };
+        let shared = Shared {
+            places: Rc::new(RefCell::new(places)),
+            graphics,
+            messages: Messages {
+                activate: instance.activate_message(),
+                quit: instance.quit_message(),
+                taskbar: tray::taskbar_message(),
+            },
+            trace: options.trace.then_some(Trace),
         };
 
-        let target = Rc::new(OnceCell::<Weak<Shell>>::new());
-        let handler = Rc::clone(&target);
-        let window = Window::new("Minching")
-            .visible(false)
-            .quit_on_close(false)
-            .on_message(move |_, message, wparam, lparam| {
-                let shell = handler.get()?.upgrade()?;
-                shell.on_message(message, WPARAM(wparam), LPARAM(lparam))
-            })
-            .create()?;
-        system::set_window_icon(HWND(window.hwnd()));
-        let shell = Rc::new(Shell::new(
-            HWND(window.hwnd()),
-            fonts.join().unwrap_or(Err(E_FAIL.into()))?,
-            places,
-            instance.activate_message(),
-            options.trace.then_some(Trace),
-        )?);
-        let _ = target.set(Rc::downgrade(&shell));
-        shell.show(|| device.join().map_or(Err(E_FAIL.into()), |device| device.0))?;
-        Ok(Some(Self {
+        let (window, connect) = open_window("Minching")?;
+        let fonts = fonts.join().unwrap_or(Err(E_FAIL.into()))?;
+        let hwnd = HWND(window.hwnd());
+        let shell = Rc::new(Shell::new(hwnd, false, fonts.clone(), shared.clone())?);
+        connect(&shell);
+        if !options.tray {
+            shell.show()?;
+        }
+        let minching = Self {
+            quick: OnceCell::new(),
             _window: window,
             shell,
+            fonts,
+            shared,
             _instance: instance,
             _running: system::mark_running(),
-        }))
+        };
+        if options.tray {
+            minching.start_background();
+        }
+        Ok(Some(minching))
+    }
+
+    /// Prepares the quick note, so that it can appear at once, and the tray.
+    fn start_background(&self) {
+        let quick = self.open_quick_note().ok();
+        let quick = quick.map(|quick| &self.quick.get_or_init(|| quick).1);
+        self.shell.start_background(quick);
+    }
+
+    fn open_quick_note(&self) -> Result<(Window, Rc<Shell>)> {
+        let (window, connect) = open_window("Quick note")?;
+        let hwnd = HWND(window.hwnd());
+        let shell = Shell::new(hwnd, true, self.fonts.clone(), self.shared.clone())?;
+        let shell = Rc::new(shell);
+        connect(&shell);
+        frame::prepare(hwnd)?;
+        Ok((window, shell))
     }
 
     pub fn run(&self) {
@@ -134,7 +167,14 @@ impl Minching {
     }
 
     pub fn dispatch(&self, message: &MSG) {
-        self.shell.dispatch(message);
+        let was_ready = self.shell.is_ready();
+        match self.quick.get() {
+            Some((_, quick)) if quick.hwnd() == message.hwnd => quick.dispatch(message),
+            _ => self.shell.dispatch(message),
+        }
+        if self.quick.get().is_none() && !was_ready && self.shell.is_ready() {
+            self.start_background();
+        }
     }
 
     // The tests play a text service in this process and need to look inside.
@@ -160,4 +200,23 @@ impl Minching {
     pub fn undo(&self) {
         self.shell.queue(Command::Act(Action::Undo));
     }
+}
+
+/// Makes a hidden window, and a function that connects it to its shell.
+fn open_window(title: &str) -> Result<(Window, impl FnOnce(&Rc<Shell>))> {
+    let target = Rc::new(OnceCell::<Weak<Shell>>::new());
+    let handler = Rc::clone(&target);
+    let window = Window::new(title)
+        .visible(false)
+        .quit_on_close(false)
+        .on_message(move |_, message, wparam, lparam| {
+            let shell = handler.get()?.upgrade()?;
+            shell.on_message(message, WPARAM(wparam), LPARAM(lparam))
+        })
+        .create()?;
+    system::set_window_icon(HWND(window.hwnd()));
+    let connect = move |shell: &Rc<Shell>| {
+        let _ = target.set(Rc::downgrade(shell));
+    };
+    Ok((window, connect))
 }

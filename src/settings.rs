@@ -1,3 +1,4 @@
+use crate::shortcut::Shortcut;
 use crate::store::{is_missing, read_patiently, replace_file};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -19,6 +20,21 @@ pub struct Settings {
     pub placement: Option<Placement>,
     /// The file name of the note that was open last.
     pub last_note: Option<String>,
+    pub quick_note: QuickNoteKeys,
+    /// `None` until Minching has set it up for the first time.
+    pub start_with_windows: Option<bool>,
+    /// The user was told that Minching goes on running in the tray.
+    pub knows_tray: bool,
+}
+
+/// What opens a quick note from any app. `None` turns it off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuickNoteKeys(pub Option<Shortcut>);
+
+impl Default for QuickNoteKeys {
+    fn default() -> Self {
+        Self(Some(Shortcut::CHOICES[0]))
+    }
 }
 
 impl Settings {
@@ -40,6 +56,16 @@ impl Settings {
                 Some(("last_note", name)) if Path::new(name).file_name() == Some(name.as_ref()) => {
                     settings.last_note = Some(name.into());
                 }
+                Some(("quick_note", "off")) => settings.quick_note = QuickNoteKeys(None),
+                Some(("quick_note", keys)) => {
+                    if let Ok(keys) = keys.parse() {
+                        settings.quick_note = QuickNoteKeys(Some(keys));
+                    }
+                }
+                Some(("start_with_windows", value)) => {
+                    settings.start_with_windows = value.parse().ok();
+                }
+                Some(("knows_tray", value)) => settings.knows_tray = value == "true",
                 Some(("placement", value)) => settings.placement = parse_placement(value),
                 _ => {}
             }
@@ -53,6 +79,17 @@ impl Settings {
             }
             if let Some(name) = &self.last_note {
                 writeln!(file, "last_note={name}")?;
+            }
+            match self.quick_note {
+                keys if keys == QuickNoteKeys::default() => {}
+                QuickNoteKeys(Some(keys)) => writeln!(file, "quick_note={keys}")?,
+                QuickNoteKeys(None) => writeln!(file, "quick_note=off")?,
+            }
+            if let Some(start) = self.start_with_windows {
+                writeln!(file, "start_with_windows={start}")?;
+            }
+            if self.knows_tray {
+                writeln!(file, "knows_tray=true")?;
             }
             if let Some(placement) = self.placement {
                 let Placement {
@@ -114,6 +151,13 @@ mod tests {
                 notes_dir: Some(r"C:\Users\Jörg\a=b ".into()),
                 placement: Some(PLACEMENT),
                 last_note: Some("Grüße = a.md".into()),
+                quick_note: QuickNoteKeys(Some(Shortcut::CHOICES[2])),
+                start_with_windows: Some(false),
+                knows_tray: true,
+            },
+            Settings {
+                quick_note: QuickNoteKeys(None),
+                ..Settings::default()
             },
             Settings::default(),
         ] {
@@ -133,6 +177,7 @@ mod tests {
         assert_eq!(load("notes_dir=\nnonsense"), Settings::default());
         assert_eq!(load("last_note=../a.md"), Settings::default());
         assert_eq!(load("last_note="), Settings::default());
+        assert_eq!(load("quick_note=N"), Settings::default());
     }
 
     #[test]

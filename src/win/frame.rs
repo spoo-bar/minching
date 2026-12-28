@@ -26,6 +26,7 @@ pub const BUTTON: Vector2 = Vector2 { x: 46.0, y: 44.0 };
 pub const BUTTONS: [Control; 3] = [Control::Minimize, Control::Maximize, Control::Close];
 const DRAG_STRIP: f32 = 32.0;
 const FIRST_SIZE: (f32, f32) = (1200.0, 760.0);
+const QUICK_SIZE: (f32, f32) = (520.0, 320.0);
 const LEAST_SIZE: (f32, f32) = (320.0, 240.0);
 
 pub fn scale(hwnd: HWND) -> f32 {
@@ -139,7 +140,8 @@ fn calc_size(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
     }
 }
 
-pub fn hit_test(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> isize {
+/// `has_buttons` is false for the quick note, which closes with Esc.
+pub fn hit_test(hwnd: HWND, has_buttons: bool, wparam: WPARAM, lparam: LPARAM) -> isize {
     let standard = unsafe { DefWindowProcW(hwnd, WM_NCHITTEST, wparam, lparam) }.0;
     if standard != HTCLIENT as isize {
         return standard;
@@ -153,6 +155,7 @@ pub fn hit_test(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> isize {
     let width = client_size(hwnd).0 as f32 / scale;
     let button = BUTTONS
         .into_iter()
+        .filter(|_| has_buttons)
         .find(|&button| contains(button_rect(button, width), at));
     let code = match button {
         Some(Control::Minimize) => HTMINBUTTON,
@@ -184,20 +187,42 @@ pub fn limit_size(hwnd: HWND, lparam: LPARAM) {
     }
 }
 
+/// Takes the title bar off a window that is not shown yet.
+pub fn prepare(hwnd: HWND) -> Result<()> {
+    remove_title_bar(hwnd);
+    // Windows measured the frame while the title bar was still there.
+    let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+    unsafe { SetWindowPos(hwnd, None, 0, 0, 0, 0, flags) }
+}
+
+/// Puts the quick note in the middle of the screen that `beside` is on.
+pub fn place_quick(hwnd: HWND, beside: HWND) -> Result<()> {
+    let near = if beside.is_invalid() { hwnd } else { beside };
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    // The first move changes the window's scale to the one of that screen.
+    for _ in 0..2 {
+        let RECT {
+            left,
+            top,
+            right,
+            bottom,
+        } = centered(near, QUICK_SIZE, scale(hwnd));
+        unsafe { SetWindowPos(hwnd, None, left, top, right - left, bottom - top, flags) }?;
+    }
+    Ok(())
+}
+
 /// Shows the window where it was last time, or centred on the first launch.
 pub fn show(hwnd: HWND, placement: Option<Placement>) -> Result<()> {
     unsafe {
-        remove_title_bar(hwnd);
-        // Windows measured the frame while the title bar was still there.
-        let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
-        SetWindowPos(hwnd, None, 0, 0, 0, 0, flags)?;
+        prepare(hwnd)?;
         let Some(placement) = placement else {
             let RECT {
                 left,
                 top,
                 right,
                 bottom,
-            } = first_rect(hwnd);
+            } = centered(hwnd, FIRST_SIZE, scale(hwnd));
             let flags = SWP_NOZORDER | SWP_NOACTIVATE;
             SetWindowPos(hwnd, None, left, top, right - left, bottom - top, flags)?;
             let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
@@ -225,17 +250,17 @@ pub fn show(hwnd: HWND, placement: Option<Placement>) -> Result<()> {
     }
 }
 
-fn first_rect(hwnd: HWND) -> RECT {
+/// A window of this size in the middle of the screen that `near` is on.
+fn centered(near: HWND, size: (f32, f32), scale: f32) -> RECT {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
     let _ =
-        unsafe { GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info) };
-    let scale = scale(hwnd);
+        unsafe { GetMonitorInfoW(MonitorFromWindow(near, MONITOR_DEFAULTTONEAREST), &mut info) };
     let work = info.rcWork;
-    let width = ((FIRST_SIZE.0 * scale) as i32).min(work.right - work.left);
-    let height = ((FIRST_SIZE.1 * scale) as i32).min(work.bottom - work.top);
+    let width = ((size.0 * scale) as i32).min(work.right - work.left);
+    let height = ((size.1 * scale) as i32).min(work.bottom - work.top);
     let left = work.left + (work.right - work.left - width) / 2;
     let top = work.top + (work.bottom - work.top - height) / 2;
     RECT {

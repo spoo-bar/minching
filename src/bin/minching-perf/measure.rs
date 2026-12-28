@@ -29,7 +29,6 @@ struct Options {
 struct Run {
     first_frame: Latency,
     keys: Vec<Latency>,
-    show: Latency,
 }
 
 pub fn main() -> ExitCode {
@@ -125,22 +124,28 @@ fn measure_warm(options: &Options) -> Result<bool> {
     }
 
     let searches = measure_search(&options.app)?;
+    let (quick_notes, [in_ram, all]) = measure_tray(&options.app, &scratch, options.runs)?;
 
     let new = &runs[0];
     print_header();
     let first_frames: Vec<_> = new.iter().map(|run| run.first_frame).collect();
-    let shows: Vec<_> = new.iter().map(|run| run.show).collect();
     let keys: Vec<_> = new.iter().flat_map(|run| run.keys.clone()).collect();
     let within_limit = [
         print_row("P1", "launch to first frame", 150.0, &first_frames),
-        print_row("P3*", "hidden window to visible", 30.0, &shows),
+        print_row(
+            "P3",
+            "keys to quick note, from the tray",
+            30.0,
+            &quick_notes,
+        ),
         print_row("P4", "key press to screen", 16.0, &keys),
         print_row("P5", "key press in search, 5,000 notes", 50.0, &searches),
     ];
     println!(
-        "\n\\* A stand-in: it hides and shows the window from outside. The hotkey and the tray that \
-         P3 describes arrive in 1.0.\n\nMedian and p95 are until the frame is on the screen. A \
-         missed target does not fail. A median over {HARD_LIMIT} ms does."
+        "\nP7, memory in the tray: {in_ram:.1} MB in RAM, {all:.1} MB with what Windows moved \
+         out of it. The target is 50 MB.\n\nMedian and p95 are until \
+         the frame is on the screen. A missed target does not fail. A median over {HARD_LIMIT} ms \
+         does."
     );
 
     let within_baseline = match runs.get(1) {
@@ -163,8 +168,23 @@ fn measure_run(app: &Path, scratch: &Scratch) -> Result<Run> {
     Ok(Run {
         first_frame: session.first_frame,
         keys: session.type_keys(TYPED)?,
-        show: session.show_again()?,
     })
+}
+
+/// The latency of quick notes, and the median memory in the tray before them.
+fn measure_tray(app: &Path, scratch: &Scratch, runs: usize) -> Result<(Vec<Latency>, [f64; 2])> {
+    let mut quick_notes = Vec::new();
+    let (mut in_ram, mut all) = (Vec::new(), Vec::new());
+    for _ in 0..runs {
+        let session = Session::launch(app, scratch)?;
+        session.wait_until_ready()?;
+        session.close_to_tray()?;
+        let memory = session.memory()?;
+        in_ram.push(memory.0);
+        all.push(memory.1);
+        quick_notes.push(session.quick_note()?);
+    }
+    Ok((quick_notes, [median(&in_ram), median(&all)]))
 }
 
 fn measure_search(app: &Path) -> Result<Vec<Latency>> {

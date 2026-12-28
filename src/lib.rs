@@ -5,6 +5,7 @@ pub mod document;
 pub mod library;
 pub mod markdown;
 pub mod settings;
+pub mod shortcut;
 pub mod store;
 pub mod theme;
 #[cfg(windows)]

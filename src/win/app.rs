@@ -59,6 +59,8 @@ pub enum Choice {
     Previous,
     /// Today's daily note.
     Today,
+    /// What was the quick note, to go on writing at its end.
+    TakeOver(PathBuf),
 }
 
 /// What a hashtag or link in a note leads to.
@@ -167,6 +169,7 @@ struct Note {
 
 pub struct App {
     hwnd: HWND,
+    pub is_quick: bool,
     /// The text that is edited now: the note, or the query while `search` holds the note.
     doc: Document,
     /// The notes that were open before, so that undo works until the app closes.
@@ -205,8 +208,10 @@ pub struct App {
 }
 
 impl App {
+    /// With `is_quick` for the small window of a quick note.
     pub fn new(
         hwnd: HWND,
+        is_quick: bool,
         fonts: Fonts,
         palette: Palette,
         reduced_motion: bool,
@@ -218,12 +223,17 @@ impl App {
         let (saver, file_events) = start_saver(hwnd, &note);
         let mut app = Self {
             hwnd,
+            is_quick,
             doc: Document::new(&note.text),
             earlier: HashMap::new(),
             trail: Vec::new(),
             upstream: false,
             goal_x: None,
-            view: View::new(fonts),
+            view: if is_quick {
+                View::for_quick_note(fonts)
+            } else {
+                View::new(fonts)
+            },
             chrome: Chrome::new(reduced_motion),
             palette,
             focused: false,
@@ -271,13 +281,14 @@ impl App {
     pub fn offers_folder(&self) -> bool {
         // A daily note starts with its title, and does not offer this.
         !self.note.exists
+            && !self.is_quick
             && self.search.is_none()
             && self.text().len_chars() == 0
             && self.notice().is_none()
     }
     /// The folder to mention while no note exists yet.
     pub fn new_note_folder(&self) -> Option<&str> {
-        (!self.note.exists).then_some(&self.note.folder)
+        (!self.note.exists && !self.is_quick).then_some(&self.note.folder)
     }
     pub fn folder(&self) -> &str {
         &self.note.folder
@@ -974,7 +985,7 @@ impl App {
 
     /// Reads all notes of the folder in the background.
     pub fn read_library(&mut self) {
-        let Some(dir) = self.note.path.parent() else {
+        let Some(dir) = self.note.path.parent().filter(|_| !self.is_quick) else {
             return;
         };
         let window = Postbox(self.hwnd);
@@ -1199,6 +1210,10 @@ impl App {
         self.day_beside(false).map(|note| note.title.clone())
     }
 
+    pub fn is_in(&self, folder: &Path) -> bool {
+        self.note.path.parent() == Some(folder)
+    }
+
     /// Whether this is the open note, with or without a file.
     pub fn is_open(&self, path: &Path) -> bool {
         self.note.path == path
@@ -1253,7 +1268,7 @@ impl App {
 
     /// Watches the folder for changes by other programs, from as soon as there is one.
     pub fn keep_watch(&mut self) {
-        if self.watch.as_ref().is_some_and(FolderWatch::is_running) {
+        if self.is_quick || self.watch.as_ref().is_some_and(FolderWatch::is_running) {
             return;
         }
         let window = Postbox(self.hwnd);

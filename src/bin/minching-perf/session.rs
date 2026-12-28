@@ -2,21 +2,24 @@ use std::error::Error;
 use std::ffi::c_void;
 use std::fs;
 use std::io::{BufRead, BufReader};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
-    MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_K, VK_RETURN,
+    MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_K, VK_MENU, VK_N,
+    VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowThreadProcessId, SW_HIDE, SW_SHOW, SetForegroundWindow,
-    ShowWindow,
+    GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
+    SetForegroundWindow, WM_CLOSE,
 };
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -213,13 +216,37 @@ impl<'a> Session<'a> {
         self.type_keys(text)
     }
 
-    /// Hides the window and measures how long it takes to come back.
-    pub fn show_again(&self) -> Result<Latency> {
-        let _ = unsafe { ShowWindow(self.window, SW_HIDE) };
-        self.wait_until_idle()?;
-        let shown = now()?;
-        let _ = unsafe { ShowWindow(self.window, SW_SHOW) };
-        self.next_frame(shown, "a frame after its hidden window was shown again")
+    /// Closes the window, so that Minching runs only in the tray.
+    pub fn close_to_tray(&self) -> Result<()> {
+        unsafe { PostMessageW(Some(self.window), WM_CLOSE, WPARAM(0), LPARAM(0)) }?;
+        let deadline = Instant::now() + PATIENCE;
+        while unsafe { IsWindowVisible(self.window) }.as_bool() {
+            if Instant::now() > deadline {
+                return Err("the Minching window did not close".into());
+            }
+            thread::sleep(IDLE);
+        }
+        self.wait_until_idle()
+    }
+
+    /// Opens a quick note from the tray by its keys.
+    pub fn quick_note(&self) -> Result<Latency> {
+        let pressed = now()?;
+        press_keys(&[VK_CONTROL, VK_MENU, VK_N])?;
+        self.next_frame(pressed, "a quick note. Another app may use Ctrl+Alt+N")
+    }
+
+    /// The memory that only this process uses, in MB: what is in RAM now, and all of it.
+    pub fn memory(&self) -> Result<(f64, f64)> {
+        let mut counters = PROCESS_MEMORY_COUNTERS_EX2::default();
+        let size = size_of_val(&counters) as u32;
+        let process = HANDLE(self.app.as_raw_handle());
+        unsafe { GetProcessMemoryInfo(process, (&raw mut counters).cast(), size) }?;
+        let megabytes = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
+        Ok((
+            megabytes(counters.PrivateWorkingSetSize),
+            megabytes(counters.PrivateUsage),
+        ))
     }
 
     /// Proves that the measured keys really were typed into the note.

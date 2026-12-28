@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use theme::UserTheme;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SW_MINIMIZE, ShowWindow};
+use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible, SW_MINIMIZE, ShowWindow};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -282,6 +282,62 @@ fn a_link_leads_to_its_note_and_alt_left_back() {
     session.press(&[VK_MENU, VK_LEFT]);
     session.type_text(".");
     folders.expect_file("Tea.md", &format!("{tea}."), PATIENCE);
+}
+
+#[test]
+fn a_quick_note_opens_while_the_window_is_closed() {
+    let folders = Folders::with_note("one");
+    let session = Session::launch(&folders);
+    session.ask_to_close();
+    session.expect_visible(session.window, false);
+
+    // Closed again without a word, it leaves no file.
+    session.open_quick_note();
+    session.press(&[VK_ESCAPE]);
+    session.expect_visible(session.quick, false);
+
+    session.open_quick_note();
+    session.type_text("Ask Jonas: shelf brackets\nand the drill");
+    session.press(&[VK_ESCAPE]);
+    session.expect_visible(session.quick, false);
+    let text = "Ask Jonas: shelf brackets\nand the drill";
+    folders.expect_file("Ask Jonas shelf brackets.md", text, PATIENCE);
+
+    // The next one is empty again, and Ctrl+O goes on with it in the big window.
+    session.open_quick_note();
+    session.type_text("Tea");
+    session.press(&[VK_CONTROL, VK_O]);
+    session.expect_visible(session.window, true);
+    session.expect_visible(session.quick, false);
+    session.wait_until_idle();
+    session.type_text(" and cake");
+    folders.expect_file("Tea.md", "Tea and cake", PATIENCE);
+    let files = fs::read_dir(folders.notes()).unwrap().count();
+    assert_eq!(files, 3);
+    session.close();
+}
+
+#[test]
+fn minching_starts_in_the_tray_without_a_window() {
+    let folders = Folders::with_note("one");
+    let session = Session::launch_in_tray(&folders);
+    assert!(!unsafe { IsWindowVisible(session.window) }.as_bool());
+    session.open_quick_note();
+    session.type_text("two");
+    session.press(&[VK_ESCAPE]);
+    session.expect_visible(session.quick, false);
+    folders.expect_file("two.md", "two", PATIENCE);
+    fs::remove_file(folders.notes().join("two.md")).unwrap();
+
+    // The note may change before its window opens for the first time.
+    fs::write(folders.note(), "one, changed").unwrap();
+    let mut second = session::command(&folders).spawn().unwrap();
+    assert!(second.wait().unwrap().success());
+    session.expect_visible(session.window, true);
+    session.wait_until_idle();
+    session.type_text("!");
+    folders.expect_note("one, changed!", PATIENCE);
+    session.quit();
 }
 
 #[test]
