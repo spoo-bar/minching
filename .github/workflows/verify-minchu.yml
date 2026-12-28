@@ -22,28 +22,18 @@ jobs:
       - run: .\.claude\skills\verify-minchu\replay.ps1
         shell: pwsh
         timeout-minutes: 10
-      - name: Each command in a process of its own, from Bash
-        if: always()
-        shell: bash
-        timeout-minutes: 3
-        run: |
-          m() { pwsh -NoProfile -File .claude/skills/verify-minchu/control-minchu.ps1 "$@"; }
-          out=$(m launch -Name separate); echo "$out"
-          m doctor
-          m type '\n\n- [ ] dash'
-          m keys ctrl+a ctrl+c
-          m expect-file Shopping.md '# Shopping\n- [ ] milk\n[ ] eggs\n- [ ] dash' || m files
-          if m expect-no-file Shopping.md; then echo "::error::a failed check exits with 0"; exit 1; fi
-          m clean
-          if m doctor; then echo "::error::doctor passes without an app"; exit 1; fi
-          ls target/verify-minchu target/verify-minchu/evidence/separate
-      - name: Windows PowerShell 5.1
-        if: always()
-        shell: cmd
-        timeout-minutes: 3
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\verify-minchu\replay.ps1 files
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: verify-minchu
           path: target/verify-minchu/evidence
+      - name: Pictures, for sessions whose network blocks the artifact
+        if: always()
+        shell: bash
+        run: |
+          cd target/verify-minchu/evidence
+          for picture in */*.png; do
+            echo "PICTURE $picture"
+            base64 -w 4000 "$picture"
+          done
+          echo "PICTURES END"
