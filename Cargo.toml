@@ -1,12 +1,12 @@
 [package]
-name = "minching"
+name = "minchu"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 description = "A calm, fast Markdown notes app for Windows 11"
 license-file = "LICENSE"
 repository = "https://github.com/spoo-bar/minching"
-default-run = "minching"
+default-run = "minchu"
 
 [dependencies]
 # Without the unicode_lines feature only \n ends a line, which is what the editor expects.

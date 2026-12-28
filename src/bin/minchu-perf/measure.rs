@@ -7,12 +7,12 @@ use std::time::Duration;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 
 const USAGE: &str = "\
-Measures how fast minching.exe starts and shows what you type.
+Measures how fast minchu.exe starts and shows what you type.
 
-minching-perf [--app PATH] [--baseline PATH] [--runs N] [--cold | --notepad]
+minchu-perf [--app PATH] [--baseline PATH] [--runs N] [--cold | --notepad]
 
-  --app PATH       the minching.exe to measure (default: the one beside this program)
-  --baseline PATH  another minching.exe to compare with, fails if --app is more than 10% slower
+  --app PATH       the minchu.exe to measure (default: the one beside this program)
+  --baseline PATH  another minchu.exe to compare with, fails if --app is more than 10% slower
   --runs N         launches of each program (default: 20)
   --cold           measure one single launch, for use right after a restart
   --notepad        compare --app with the Notepad of this Windows instead, never fails for being slower";
@@ -61,7 +61,7 @@ pub fn main() -> ExitCode {
 
 fn parse_options() -> Result<Options> {
     let mut options = Options {
-        app: std::env::current_exe()?.with_file_name("minching.exe"),
+        app: std::env::current_exe()?.with_file_name("minchu.exe"),
         baseline: None,
         runs: 20,
         cold: false,

@@ -36,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked --release --bin minching
+      - run: cargo build --locked --release --bin minchu
       - run: ./packaging/build.ps1
         shell: pwsh
       - run: ./packaging/test.ps1

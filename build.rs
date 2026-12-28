@@ -1,17 +1,17 @@
 use std::path::Path;
 
 fn main() {
-    println!("cargo:rerun-if-changed=assets/minching.manifest");
+    println!("cargo:rerun-if-changed=assets/minchu.manifest");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         let root = std::env::var("CARGO_MANIFEST_DIR").expect("set by cargo");
         println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
-        println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{root}\\assets\\minching.manifest");
-        println!("cargo:rerun-if-changed=assets/minching.ico");
+        println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{root}\\assets\\minchu.manifest");
+        println!("cargo:rerun-if-changed=assets/minchu.ico");
         let out = std::env::var("OUT_DIR").expect("set by cargo");
-        let file = Path::new(&out).join("minching.rc");
+        let file = Path::new(&out).join("minchu.rc");
         std::fs::write(
             &file,
-            resources(&Path::new(&root).join("assets/minching.ico")),
+            resources(&Path::new(&root).join("assets/minchu.ico")),
         )
         .expect("the build folder is writable");
         embed_resource::compile(&file, embed_resource::NONE)
@@ -43,11 +43,11 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "FileDescription", "Minching"
+      VALUE "FileDescription", "Minchu"
       VALUE "FileVersion", "{version}"
-      VALUE "InternalName", "minching"
-      VALUE "OriginalFilename", "minching.exe"
-      VALUE "ProductName", "Minching"
+      VALUE "InternalName", "minchu"
+      VALUE "OriginalFilename", "minchu.exe"
+      VALUE "ProductName", "Minchu"
       VALUE "ProductVersion", "{version}"
     END
   END

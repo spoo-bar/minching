@@ -36,11 +36,11 @@ pub struct Options {
     pub state_dir: Option<PathBuf>,
     pub notes_dir: Option<PathBuf>,
     pub trace: bool,
-    /// Starts without a window, which is how Windows starts Minching.
+    /// Starts without a window, which is how Windows starts Minchu.
     pub tray: bool,
-    /// Ends the Minching that is running, and does nothing else.
+    /// Ends the Minchu that is running, and does nothing else.
     pub quit: bool,
-    /// What to do, in this Minching or in the one that is running.
+    /// What to do, in this Minchu or in the one that is running.
     pub request: Option<Request>,
 }
 
@@ -66,15 +66,15 @@ impl Options {
 }
 
 pub fn run() {
-    match Minching::start(Options::from_args()) {
-        Ok(Some(minching)) => minching.run(),
+    match Minchu::start(Options::from_args()) {
+        Ok(Some(minchu)) => minchu.run(),
         Ok(None) => {}
         Err(error) => system::show_start_error(&error),
     }
 }
 
 /// The running app.
-pub struct Minching {
+pub struct Minchu {
     // The windows are dropped first, because each shell cleans up while its window is destroyed.
     quick: OnceCell<(Window, Rc<Shell>)>,
     _window: Window,
@@ -85,15 +85,15 @@ pub struct Minching {
     _running: HANDLE,
 }
 
-impl Minching {
+impl Minchu {
     /// Opens the window with the note in it, or only the tray icon. `None` when another process
     /// uses the same settings, or to end that process.
     pub fn start(options: Options) -> Result<Option<Self>> {
         let is_portable = options.state_dir.is_some();
         let state_dir = match options.state_dir {
-            // The jump list starts Minching in another folder.
+            // The jump list starts Minchu in another folder.
             Some(dir) => std::path::absolute(&dir).unwrap_or(dir),
-            None => system::known_folder(&FOLDERID_LocalAppData)?.join("Minching"),
+            None => system::known_folder(&FOLDERID_LocalAppData)?.join("Minchu"),
         };
         if options.quit {
             SingleInstance::ask_to_quit(&state_dir);
@@ -151,7 +151,7 @@ impl Minching {
             jump: Rc::new(JumpList::new(jump_options, options.trace.then_some(Trace))),
         };
 
-        let (window, connect) = open_window("Minching")?;
+        let (window, connect) = open_window("Minchu")?;
         let fonts = fonts.join().unwrap_or(Err(E_FAIL.into()))?;
         let hwnd = HWND(window.hwnd());
         let shell = Rc::new(Shell::new(hwnd, false, fonts.clone(), shared.clone())?);
@@ -161,7 +161,7 @@ impl Minching {
         if !is_hidden {
             shell.show()?;
         }
-        let minching = Self {
+        let minchu = Self {
             quick: OnceCell::new(),
             _window: window,
             shell,
@@ -171,12 +171,12 @@ impl Minching {
             _running: system::mark_running(),
         };
         if is_hidden {
-            minching.start_background();
+            minchu.start_background();
         }
         if wants_quick_note {
-            minching.shell.queue(Command::QuickNote);
+            minchu.shell.queue(Command::QuickNote);
         }
-        Ok(Some(minching))
+        Ok(Some(minchu))
     }
 
     /// Prepares the quick note, so that it can appear at once, and the tray.

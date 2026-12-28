@@ -16,5 +16,5 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("minching-perf runs only on Windows.");
+    eprintln!("minchu-perf runs only on Windows.");
 }

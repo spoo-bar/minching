@@ -2,10 +2,10 @@
 
 #[cfg(windows)]
 fn main() {
-    minching::win::run();
+    minchu::win::run();
 }
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("Minching runs only on Windows.");
+    eprintln!("Minchu runs only on Windows.");
 }

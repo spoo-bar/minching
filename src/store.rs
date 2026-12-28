@@ -82,7 +82,7 @@ pub fn open_last_note(dir: &Path, last: Option<&str>) -> io::Result<OpenNote> {
     })
 }
 
-/// How the rest of Minching writes this path: a note in `dir` as a name in `dir`, however Windows
+/// How the rest of Minchu writes this path: a note in `dir` as a name in `dir`, however Windows
 /// spelled it, and any other file in full.
 pub fn resolve(dir: &Path, path: &Path) -> PathBuf {
     let real = fs::canonicalize(path).ok();

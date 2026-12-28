@@ -36,10 +36,10 @@ jobs:
       - run: cargo build --locked --release
       - uses: actions/upload-artifact@v7
         with:
-          name: minching
+          name: minchu
           path: |
-            target/release/minching.exe
-            target/release/minching-perf.exe
+            target/release/minchu.exe
+            target/release/minchu-perf.exe
 
       - name: Build the baseline
         run: |
@@ -52,17 +52,20 @@ jobs:
               printf 'Compared with %s\n\n' "$(git log -1 --format='%h%d %s' "$commit")" >> "$GITHUB_STEP_SUMMARY"
               git worktree add --detach ../baseline "$commit"
               cd ../baseline
-              cargo build --locked --release --bin minching
+              # The app had another name in older commits.
+              app=$(grep -m1 '^name = ' Cargo.toml | cut -d'"' -f2)
+              cargo build --locked --release --bin "$app"
+              cp "target/release/$app.exe" ../baseline.exe
               exit
             fi
           done
           printf 'No baseline, because no earlier commit has an app to compare with.\n\n' >> "$GITHUB_STEP_SUMMARY"
       - name: Measure
         run: |
-          baseline=../baseline/target/release/minching.exe
+          baseline=../baseline.exe
           args=()
           if [ -f "$baseline" ]; then args=(--baseline "$baseline"); fi
-          target/release/minching-perf.exe "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          target/release/minchu-perf.exe "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # From here on nothing fails the job, because Notepad and the Store can change at any time.
       # The runner has only the classic Notepad, which is the fallback.
@@ -76,4 +79,4 @@ jobs:
         timeout-minutes: 10
         run: |
           printf '\n' >> "$GITHUB_STEP_SUMMARY"
-          target/release/minching-perf.exe --notepad --runs 10 | tee -a "$GITHUB_STEP_SUMMARY"
+          target/release/minchu-perf.exe --notepad --runs 10 | tee -a "$GITHUB_STEP_SUMMARY"

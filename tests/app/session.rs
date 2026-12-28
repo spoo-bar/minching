@@ -95,7 +95,7 @@ fn shorten(text: &str) -> String {
 }
 
 pub fn command(folders: &Folders) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_minching"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_minchu"));
     command.arg("--state-dir").arg(folders.state());
     command.arg("--notes-dir").arg(folders.notes());
     command
@@ -142,7 +142,7 @@ impl Session {
             .args(argument)
             .stdout(Stdio::piped())
             .spawn()
-            .expect("minching.exe did not start");
+            .expect("minchu.exe did not start");
         let output = BufReader::new(app.stdout.take().unwrap());
         let (sender, lines) = mpsc::channel();
         thread::spawn(move || {
@@ -213,10 +213,10 @@ impl Session {
             match self.next_line(QUIET) {
                 Ok(_) => {}
                 Err(RecvTimeoutError::Timeout) => return,
-                Err(RecvTimeoutError::Disconnected) => panic!("Minching ended instead of idling"),
+                Err(RecvTimeoutError::Disconnected) => panic!("Minchu ended instead of idling"),
             }
         }
-        panic!("Minching was still drawing after {PATIENCE:?}, so it is never idle");
+        panic!("Minchu was still drawing after {PATIENCE:?}, so it is never idle");
     }
 
     pub fn lines_during(&self, time: Duration) -> Vec<String> {
@@ -245,7 +245,7 @@ impl Session {
         while !self.is_in_front() {
             assert!(
                 Instant::now() < deadline,
-                "Minching could not be brought to the front of {}",
+                "Minchu could not be brought to the front of {}",
                 front_window()
             );
             unsafe {
@@ -289,7 +289,7 @@ impl Session {
         assert_eq!(
             process,
             self.app.id(),
-            "another window took the focus from Minching: {}",
+            "another window took the focus from Minchu: {}",
             front_window()
         );
         let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
@@ -386,7 +386,7 @@ impl Session {
         thread::sleep(QUIET);
     }
 
-    /// What Minching tells Windows about a point, such as `HTMAXBUTTON`.
+    /// What Minchu tells Windows about a point, such as `HTMAXBUTTON`.
     pub fn hit_test(&self, x: f32, y: f32) -> u32 {
         let scale = self.scale();
         let mut point = POINT {
@@ -436,14 +436,14 @@ impl Session {
             }
             assert!(
                 Instant::now() < deadline,
-                "Minching asked nothing. In front is {}",
+                "Minchu asked nothing. In front is {}",
                 front_window()
             );
             thread::sleep(Duration::from_millis(20));
         }
     }
 
-    /// Closes the window, and then quits, because Minching goes on running in the tray.
+    /// Closes the window, and then quits, because Minchu goes on running in the tray.
     pub fn close(self) {
         self.ask_to_close();
         self.expect_visible(self.window, false);
@@ -463,7 +463,7 @@ impl Session {
     }
 
     pub fn quit(mut self) {
-        let quit = Command::new(env!("CARGO_BIN_EXE_minching"))
+        let quit = Command::new(env!("CARGO_BIN_EXE_minchu"))
             .arg("--state-dir")
             .arg(&self.state)
             .arg("--quit")
@@ -472,10 +472,10 @@ impl Session {
         let deadline = Instant::now() + PATIENCE;
         loop {
             if let Some(status) = self.app.try_wait().unwrap() {
-                assert!(status.success(), "Minching ended with {status}");
+                assert!(status.success(), "Minchu ended with {status}");
                 return;
             }
-            assert!(Instant::now() < deadline, "Minching did not quit");
+            assert!(Instant::now() < deadline, "Minchu did not quit");
             thread::sleep(Duration::from_millis(10));
         }
     }
