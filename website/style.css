@@ -1,4 +1,3 @@
-/* The colours, corners and type sizes of Fluent, the design language of Windows 11. */
 :root {
   color-scheme: light dark;
   --page: #f3f3f3;
@@ -30,7 +29,7 @@
     --accent: #60cdff;
     --accent-hover: #5abce9;
     --on-accent: #000;
-      --shadow: 0 16px 32px rgb(0 0 0 / 0.4), 0 2px 8px rgb(0 0 0 / 0.26);
+    --shadow: 0 16px 32px rgb(0 0 0 / 0.4), 0 2px 8px rgb(0 0 0 / 0.26);
   }
 }
 
