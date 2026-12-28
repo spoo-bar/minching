@@ -4,10 +4,12 @@ use minchu::win::{Minchu, Options};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::rc::Rc;
+use std::sync::Once;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use windows::Win32::Foundation::{LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_ESCAPE, VK_HOME};
 use windows::Win32::UI::TextServices::*;
@@ -173,6 +175,7 @@ struct Editor {
 
 impl Editor {
     fn open(text: &str) -> Self {
+        keep_com_loaded();
         let folder = tempfile::tempdir().unwrap();
         fs::write(folder.path().join("Note.md"), text).unwrap();
         let options = Options {
@@ -302,6 +305,16 @@ impl Editor {
         assert!(!clipped.as_bool(), "the visible caret counts as clipped");
         rect
     }
+}
+
+/// The app has one main thread, but here each test has its own. Without this, Windows unloads its
+/// components when the last thread that uses COM ends, while the `windows` crate still keeps
+/// pointers to them for the next test.
+fn keep_com_loaded() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        unsafe { CoIncrementMTAUsage() }.expect("COM did not start");
+    });
 }
 
 fn selection(context: &ITfContext, cookie: u32) -> Result<ITfRange> {

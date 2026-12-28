@@ -5,7 +5,6 @@ use super::system;
 use crate::{markdown, spelling};
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Once;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
@@ -14,8 +13,7 @@ use windows::Win32::Globalization::{
     CORRECTIVE_ACTION_DELETE, ISpellChecker, ISpellCheckerFactory, SpellCheckerFactory,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoIncrementMTAUsage,
-    CoInitializeEx, CoTaskMemFree,
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
 };
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 use windows::core::{HSTRING, PWSTR, Result};
@@ -136,7 +134,6 @@ fn start(window: Postbox) -> (Sender<Request>, Receiver<Answer>) {
     let (requests, inbox) = mpsc::channel();
     let (outbox, answers) = mpsc::channel();
     thread::spawn(move || {
-        keep_com_loaded();
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let checkers = if system::wants_spelling() {
             let languages = GlobalizationPreferences::Languages();
@@ -174,16 +171,6 @@ fn start(window: Postbox) -> (Sender<Request>, Receiver<Answer>) {
         }
     });
     (requests, answers)
-}
-
-/// `GlobalizationPreferences` keeps its factory for as long as the process runs. Without this,
-/// Windows unloads the code of that factory when the last thread that uses COM ends, and the next
-/// spell checker of the process crashes.
-fn keep_com_loaded() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        let _ = unsafe { CoIncrementMTAUsage() };
-    });
 }
 
 /// One for each of the languages that has a dictionary.

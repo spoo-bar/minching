@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3, 4, 5, 6]
+        machine: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -26,12 +26,12 @@ jobs:
             Copy-Item (Get-ChildItem target\debug\deps\tsf-*.exe)[0].FullName "$name.exe"
           }
           Build new
-          git checkout 5fda189 -- src/win/spell.rs
-          (Get-Item src/win/spell.rs).LastWriteTime = Get-Date
+          git checkout 5fda189 -- tests/tsf.rs
+          (Get-Item tests/tsf.rs).LastWriteTime = Get-Date
           Build old
-          foreach ($name in 'old', 'new', 'old', 'new') {
+          foreach ($name in 'old', 'new', 'new', 'new') {
             $bad = 0
-            foreach ($i in 1..15) { & ".\$name.exe" --test-threads=1 *> out.txt; if ($LASTEXITCODE) { $bad++ } }
-            Write-Host "RESULT $name failed $bad of 15"
+            foreach ($i in 1..20) { & ".\$name.exe" --test-threads=1 *> out.txt; if ($LASTEXITCODE) { $bad++; if ($name -eq 'new') { "RESULT exit $LASTEXITCODE"; Get-Content out.txt } } }
+            Write-Host "RESULT $name failed $bad of 20"
           }
           exit 0
