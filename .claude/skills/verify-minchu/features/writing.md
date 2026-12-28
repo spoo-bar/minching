@@ -28,7 +28,7 @@ Preconditions:
 - **Start.** Run `control-minchu launch -Name writing` and `control-minchu doctor`. No line says `FAIL`.
 - **Before.** Run `control-minchu shot before`. The title is large, `milk` and `eggs` have empty checkboxes, and nothing but text is visible.
 - **Type.** Run `control-minchu type ' and butter'`. The file follows: `control-minchu expect-file Shopping.md '# Shopping\n- [ ] milk\n[ ] eggs and butter'`.
-- **Tick a checkbox.** Click the box of the third line. Run `control-minchu click 9 103`. Then `control-minchu expect-file Shopping.md '# Shopping\n- [ ] milk\n[x] eggs and butter'`. The box is filled and the line is dimmed: `control-minchu shot ticked`.
+- **Tick a checkbox.** Click the box of the third line. Run `control-minchu click 9 103`. Then `control-minchu expect-file Shopping.md '# Shopping\n- [ ] milk\n[x] eggs and butter'`. The box is filled and the line is dimmed and struck through: `control-minchu shot ticked`.
 - **Undo.** Run `control-minchu keys ctrl+z`. The tick is gone: `control-minchu expect-file Shopping.md '# Shopping\n- [ ] milk\n[ ] eggs and butter'`.
 - **Change the title.** Run `control-minchu keys ctrl+home end`, then `control-minchu type ' list'`. The file keeps its name until the caret leaves the line: `control-minchu expect-file Shopping.md '# Shopping list\n- [ ] milk\n[ ] eggs and butter'`. Run `control-minchu keys down`.
 - **Confirm the new name.** Run `control-minchu expect-file 'Shopping list.md' '# Shopping list\n- [ ] milk\n[ ] eggs and butter'` and `control-minchu expect-no-file Shopping.md`. The link in the other note changed too: `control-minchu expect-file Plan.md '# Plan\nBuy [[Shopping list]], then [[Soup: hot]]'`.

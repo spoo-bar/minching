@@ -24,7 +24,7 @@ Preconditions:
 - `Flour.md` has the word in its title and `Bread.md` only in its text.
 
 - **Open search.** Run `control-minchu launch -Name search`, `control-minchu doctor` and `control-minchu keys ctrl+k`. All notes are listed, the newest first: `control-minchu shot recent`.
-- **Find.** Run `control-minchu type flour`. `Flour` is the first row and is selected. `Bread` follows with the line that matches, and the last row offers no note named `flour`, because there is one: `control-minchu shot results`.
+- **Find.** Run `control-minchu type flour`. `Flour` is the first row and is selected. `Bread` follows with the line that matches. No row offers to create `flour`, because that note exists: `control-minchu shot results`.
 - **Open the second row.** Run `control-minchu keys down enter`. The note is open: `control-minchu keys ctrl+end`, `control-minchu type '!'` and `control-minchu expect-file Bread.md '# Bread\nRye flour #baking!'`.
 - **Escape.** Run `control-minchu keys ctrl+k`, `control-minchu type volcano` and `control-minchu shot no-match`. The only row creates the note. Run `control-minchu keys escape` and `control-minchu type '?'`. The caret did not move: `control-minchu expect-file Bread.md '# Bread\nRye flour #baking!?'`. Run `control-minchu expect-no-file volcano.md`.
 - **Create.** Run `control-minchu keys ctrl+k`, `control-minchu type 'Ideas: new'` and `control-minchu keys ctrl+enter`. The caret is below the title: `control-minchu type first` and `control-minchu expect-file 'Ideas new.md' '# Ideas: new\nfirst'`.
