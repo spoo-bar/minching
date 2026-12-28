@@ -13,7 +13,6 @@ concurrency:
 
 defaults:
   run:
-    # Named explicitly, bash stops at the first failing command, also inside a pipe.
     shell: bash
 
 env:
@@ -46,7 +45,6 @@ jobs:
         with:
           name: packages
           path: dist
-      # winget and Chocolatey download the installer from here, so this comes first.
       - name: Publish the installer
         run: |
           gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --generate-notes

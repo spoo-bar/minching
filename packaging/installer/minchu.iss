@@ -1,7 +1,3 @@
-; The installer that winget and Chocolatey run. Built by packaging/build.ps1, which passes Version
-; and Exe. It installs for the current user without administrator rights, or with /ALLUSERS for
-; everyone, which Chocolatey does.
-
 [Setup]
 ; Never change AppId: it is how an update finds the installed copy.
 AppId={{246979B7-5DAF-45EB-8CC5-F5E14FC26565}
@@ -37,7 +33,6 @@ Name: "{autoprograms}\Minchu"; Filename: "{app}\minchu.exe"
 Filename: "{app}\minchu.exe"; Description: "{cm:LaunchProgram,Minchu}"; Flags: nowait postinstall skipifsilent
 
 [Registry]
-; Minchu adds this itself when it starts. The uninstaller only removes it.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "Minchu"; ValueType: none; Flags: dontcreatekey uninsdeletevalue
 Root: HKCU; Subkey: "Software\Classes\Minchu.md"; ValueType: none; Flags: dontcreatekey uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueName: "Minchu.md"; ValueType: none; Flags: dontcreatekey uninsdeletevalue
@@ -45,7 +40,6 @@ Root: HKCU; Subkey: "Software\Minchu"; ValueType: none; Flags: dontcreatekey uni
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueName: "Minchu"; ValueType: none; Flags: dontcreatekey uninsdeletevalue
 
 [Code]
-// Closing the window leaves Minchu running in the tray, so ask it to quit.
 procedure QuitMinchu(Exe: String);
 var
   Code, Attempt: Integer;

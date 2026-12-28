@@ -5,7 +5,6 @@ on:
     branches: ["**"]
   pull_request:
     branches: [main]
-  # Release runs this for a tag.
   workflow_call:
 
 permissions:
@@ -17,13 +16,11 @@ concurrency:
 
 defaults:
   run:
-    # Named explicitly, bash stops at the first failing command, also inside a pipe.
     shell: bash
 
 env:
   CARGO_TERM_COLOR: always
 
-# Every job skips pull requests from this repository, because the push already ran it.
 jobs:
   lint:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository

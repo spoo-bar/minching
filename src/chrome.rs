@@ -19,7 +19,6 @@ struct Showing {
 }
 
 impl Chrome {
-    /// With `reduced_motion` it appears and disappears without a fade.
     pub fn new(reduced_motion: bool) -> Self {
         Self {
             fade: if reduced_motion { Duration::ZERO } else { FADE },
@@ -45,7 +44,6 @@ impl Chrome {
         }
         self.pinned = pinned;
     }
-    /// 0.0 is hidden and 1.0 is fully visible.
     pub fn opacity(&self, now: Instant) -> f32 {
         let Some(showing) = self.showing else {
             return 0.0;
@@ -60,7 +58,6 @@ impl Chrome {
             risen(showing.until) * (1.0 - self.progress(showing.until, now))
         }
     }
-    /// When to draw next. `None` means nothing changes until the next input, so the app sleeps.
     pub fn next_change(&self, now: Instant) -> Option<Instant> {
         let showing = self.showing?;
         let stays = self.stays(showing, now);

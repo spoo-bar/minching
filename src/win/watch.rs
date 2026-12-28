@@ -8,7 +8,6 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
 use windows::core::{HSTRING, Owned, Result};
 
-/// Reports every change to the files in one folder. Costs nothing while nothing changes.
 pub struct FolderWatch {
     stop: Owned<HANDLE>,
     thread: Option<JoinHandle<()>>,
@@ -19,13 +18,10 @@ struct Stop(HANDLE);
 unsafe impl Send for Stop {}
 
 impl FolderWatch {
-    /// `changed` runs on the watching thread, and once at the start for anything that happened
-    /// before.
     pub fn start(folder: &Path, changed: impl Fn() + Send + 'static) -> Result<Self> {
         let folder = HSTRING::from(folder);
         let stop = unsafe { Owned::new(CreateEventW(None, true, false, None)?) };
         let stopped = Stop(*stop);
-        // Even to open a folder can take long, for example on a network drive.
         let thread = thread::spawn(move || {
             let stopped = stopped;
             watch(&folder, stopped.0, changed);
@@ -36,7 +32,6 @@ impl FolderWatch {
         })
     }
 
-    /// `false` once the folder is gone, or if it was never there.
     pub fn is_running(&self) -> bool {
         self.thread
             .as_ref()

@@ -10,22 +10,18 @@ pub fn median(values: &[f64]) -> f64 {
     }
 }
 
-/// The smallest value that at least 95% of the values do not exceed.
 pub fn p95(values: &[f64]) -> f64 {
     let rank = (values.len() as f64 * 0.95).ceil() as usize;
     sorted(values)[rank - 1]
 }
 
-/// How much slower the new build is. 1.0 means the same speed.
 pub struct Comparison {
     pub ratio: f64,
-    /// The 95% interval of the ratio.
     pub low: f64,
     pub high: f64,
 }
 
 impl Comparison {
-    /// Takes one value per launch, because keys typed in the same launch are not independent.
     pub fn new(new: &[f64], baseline: &[f64]) -> Self {
         const RESAMPLES: usize = 1000;
         let mut random = Random(0x9E37_79B9_7F4A_7C15);
@@ -40,14 +36,10 @@ impl Comparison {
         }
     }
 
-    /// Fails a build when its median is over the limit and the whole interval is above 1.0.
-    ///
-    /// The first half alone would fail identical builds whenever a noisy machine moves a median by
-    /// 10%. Asking for the whole interval above 1.10 would let a real 15% slowdown through on that
-    /// same machine. Together, identical builds fail about once in 50 comparisons at most however
-    /// noisy it is, and hardly ever on a normal one.
     pub fn is_regression(&self) -> bool {
-        self.ratio > ALLOWED_RATIO && self.low > 1.0
+        let is_slow_enough_to_matter = self.ratio > ALLOWED_RATIO;
+        let is_beyond_noise = self.low > 1.0;
+        is_slow_enough_to_matter && is_beyond_noise
     }
 }
 

@@ -1,5 +1,3 @@
-//! The jump list, which Windows shows for the taskbar icon.
-
 use super::system::Trace;
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -24,7 +22,6 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{GUID, HSTRING, Interface, Result, w};
 
-/// How many recent notes the list has.
 pub const RECENT: usize = 5;
 
 const PKEY_TITLE: PROPERTYKEY = PROPERTYKEY {
@@ -39,7 +36,6 @@ pub struct RecentNote {
     pub modified: SystemTime,
 }
 
-/// Writes the list on a thread of its own, because Windows stores it in a file.
 pub struct JumpList {
     options: String,
     trace: Option<Trace>,
@@ -47,7 +43,6 @@ pub struct JumpList {
 }
 
 impl JumpList {
-    /// `options` go before the arguments of every row, so that it finds this Minchu.
     pub fn new(options: String, trace: Option<Trace>) -> Self {
         Self {
             options,
@@ -83,7 +78,6 @@ impl JumpList {
     }
 }
 
-/// Returns the titles of the notes that the list has now.
 fn write(
     options: &str,
     notes: &[RecentNote],
@@ -94,8 +88,7 @@ fn write(
             CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)?;
         let mut slots = 0;
         let gone: IObjectArray = list.BeginList(&mut slots)?;
-        // Windows refuses a list with a row that the user has just removed. It comes back once
-        // the note has changed.
+        // Windows refuses a list with a row that the user has just removed.
         for index in 0..gone.GetCount()? {
             let link: IShellLinkW = gone.GetAt(index)?;
             let mut text = [0u16; 2048];
@@ -155,8 +148,7 @@ fn link(title: &str, arguments: &str) -> Result<IShellLinkW> {
     }
 }
 
-/// A path as one argument of a command line. Windows allows no quotes in paths, but a backslash
-/// before the closing quote would escape it.
+/// Windows allows no quotes in paths, but a backslash before the closing quote would escape it.
 pub fn quoted(path: &Path) -> String {
     let path = path.display().to_string();
     let end = if path.ends_with('\\') { "\\" } else { "" };

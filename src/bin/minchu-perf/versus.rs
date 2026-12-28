@@ -1,6 +1,3 @@
-//! Compares Minchu with Notepad. Notepad cannot report its frames, so both apps are measured
-//! from outside in the same way: by looking at the screen until it shows the text.
-
 use crate::screen::Picture;
 use crate::session::{
     Result, Scratch, bring_to_front, memory, milliseconds, now, press, press_keys,
@@ -31,15 +28,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, PWSTR};
 
 const PATIENCE: Duration = Duration::from_secs(20);
-/// How long the screen stays the same before an app counts as started.
 const STARTED: Duration = Duration::from_millis(400);
-/// The same between two keys.
 const SETTLED: Duration = Duration::from_millis(60);
 
 const LINE: &str = "The garden shelf has bread and tea for winter.\n";
 const LINES: usize = 40;
 const TYPED: &str = "quick fox";
-/// How many lines down the keys are typed, so that both apps show them inside the watched area.
 const TYPED_LINE: usize = 8;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -50,15 +44,12 @@ enum Contender {
 
 struct Run {
     launch: f64,
-    /// The median of the keys.
     key: f64,
     memory: f64,
-    /// How long one look at the screen takes, which is how exact the times are.
     look: f64,
     program: PathBuf,
 }
 
-/// Prints how `app` compares with Notepad.
 pub fn compare_with_notepad(app: &Path, runs: usize) -> Result<()> {
     let scratch = Scratch::new();
     let notepad = notepad();
@@ -66,7 +57,6 @@ pub fn compare_with_notepad(app: &Path, runs: usize) -> Result<()> {
         (Contender::Minchu, app),
         (Contender::Notepad, notepad.as_path()),
     ];
-    // The first launch of each only warms it up.
     let mut measured = [Vec::new(), Vec::new()];
     for round in 0..=runs {
         let mut order = [0, 1];
@@ -87,7 +77,6 @@ pub fn compare_with_notepad(app: &Path, runs: usize) -> Result<()> {
     Ok(())
 }
 
-/// The Notepad that the Start menu opens: the one from the Store if it is there.
 fn notepad() -> PathBuf {
     let store = env::var_os("LOCALAPPDATA")
         .map(|dir| PathBuf::from(dir).join("Microsoft\\WindowsApps\\notepad.exe"));
@@ -172,7 +161,7 @@ fn measure(contender: Contender, program: &Path, scratch: &Scratch) -> Result<Ru
     let mut opened = Opened {
         child,
         window: HWND::default(),
-        process: None,
+        window_owner: None,
     };
     let deadline = Instant::now() + PATIENCE;
     let window = loop {
@@ -189,14 +178,13 @@ fn measure(contender: Contender, program: &Path, scratch: &Scratch) -> Result<Ru
     };
     opened.window = window;
     let (launch, look) = wait_for_text(window, launched)?;
-    opened.process = Some(Process::of(window)?);
-    let process = opened.process.as_ref().ok_or("no process")?;
-    let memory = memory(process.0)?.0;
+    opened.window_owner = Some(Process::of(window)?);
+    let process = opened.window_owner.as_ref().ok_or("no process")?;
+    let memory = memory(process.0)?.in_ram;
     let program = process.program()?;
 
     let key = median(&type_keys(window)?);
     press_keys(&[VK_CONTROL, VK_S])?;
-    // Proves that the measured keys really were typed into the file.
     let expected = file_len_after_typing();
     wait_until("it did not save the typed keys", || {
         fs::metadata(&file).is_ok_and(|file| file.len() == expected)
@@ -217,7 +205,6 @@ fn file_len_after_typing() -> u64 {
     (LINE.len() * LINES + TYPED.len()) as u64
 }
 
-/// The time from `launched` until the text was on the screen, and how long one look took.
 fn wait_for_text(window: HWND, launched: i64) -> Result<(f64, f64)> {
     let mut camera = Camera::new();
     let mut looks = Vec::new();
@@ -248,7 +235,6 @@ fn wait_for_text(window: HWND, launched: i64) -> Result<(f64, f64)> {
         return Err("another window covers it".into());
     }
     let done = looks[looks.len() - 1].1;
-    // The text has to stay, so an older picture that only looks similar does not count.
     let first = looks
         .iter()
         .rposition(|(_, look)| !look.is_like(&done))
@@ -257,7 +243,6 @@ fn wait_for_text(window: HWND, launched: i64) -> Result<(f64, f64)> {
     Ok((milliseconds(looks[first].0 - launched)?, gap))
 }
 
-/// Types into the middle of the window, and returns how long each key took to show.
 fn type_keys(window: HWND) -> Result<Vec<f64>> {
     bring_to_front(window)?;
     let scale = scale(window);
@@ -300,7 +285,6 @@ fn type_keys(window: HWND) -> Result<Vec<f64>> {
         .collect()
 }
 
-/// Waits until only the caret still blinks.
 fn settle(camera: &mut Camera, window: HWND) -> Result<Picture> {
     let deadline = Instant::now() + PATIENCE;
     let mut first = camera.take(window)?;
@@ -333,17 +317,14 @@ fn scale(window: HWND) -> f64 {
     f64::from(unsafe { GetDpiForWindow(window) }.max(96)) / 96.0
 }
 
-/// More columns than a caret has, and fewer than a letter moves it.
 fn caret_width(window: HWND) -> usize {
     (4.0 * scale(window)) as usize
 }
 
-/// An app that this program started. Dropping it ends the app.
 struct Opened {
     child: Child,
     window: HWND,
-    /// The process that has the window. Notepad hands over to another one.
-    process: Option<Process>,
+    window_owner: Option<Process>,
 }
 
 impl Opened {
@@ -364,7 +345,7 @@ impl Drop for Opened {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        if let Some(process) = &self.process
+        if let Some(process) = &self.window_owner
             && unsafe { IsWindow(Some(self.window)) }.as_bool()
         {
             let _ = unsafe { TerminateProcess(process.0, 1) };
@@ -397,7 +378,6 @@ impl Drop for Process {
     }
 }
 
-/// Whether `exe` is the program that has the window.
 fn is_from(window: HWND, exe: &str) -> bool {
     Process::of(window)
         .and_then(|process| process.program())
@@ -420,7 +400,6 @@ fn visible_windows() -> Vec<HWND> {
     windows
 }
 
-/// The part of the window with text in both apps: no title, tabs, menus or status bar.
 fn watched_area(window: HWND) -> Result<RECT> {
     let mut size = RECT::default();
     let mut origin = POINT::default();
@@ -452,7 +431,6 @@ fn is_uncovered(window: HWND) -> bool {
         .all(|(x, y)| unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) == window })
 }
 
-/// Takes pictures of the watched area as fast as Windows allows.
 struct Camera {
     screen: HDC,
     memory: HDC,
@@ -495,7 +473,6 @@ impl Camera {
 
     fn take(&mut self, window: HWND) -> Result<Picture> {
         let area = watched_area(window)?;
-        // A window that is still opening can be empty.
         let width = (area.right - area.left).max(1);
         let height = (area.bottom - area.top).max(1);
         if self.size != (width, height) {

@@ -1,5 +1,3 @@
-//! The icon beside the clock, which keeps Minchu at hand while its window is closed.
-
 use super::menu::Menu;
 use super::system;
 use crate::shortcut::Shortcut;
@@ -28,13 +26,11 @@ pub enum TrayChoice {
 }
 
 impl Tray {
-    /// The icon sends `WM_TRAY` to `window`. `None` if Windows shows no icons now.
     pub fn new(window: HWND) -> Option<Self> {
         let tray = Self { window };
         tray.add().then_some(tray)
     }
 
-    /// Shows the icon, again after the taskbar was restarted.
     pub fn add(&self) -> bool {
         let mut data = self.data(NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP);
         data.uCallbackMessage = WM_TRAY;
@@ -65,8 +61,6 @@ impl Tray {
         }
     }
 
-    /// Shows the menu at the mouse and waits for a choice. `starts_with_windows` is `None` where
-    /// Minchu cannot change that.
     pub fn ask(
         &self,
         keys: Option<Shortcut>,
@@ -111,7 +105,6 @@ pub fn taskbar_message() -> u32 {
     unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }
 }
 
-/// Copies as much as fits, and ends it with a null.
 fn copy(target: &mut [u16], text: &str) {
     let room = target.len() - 1;
     for (unit, target) in text.encode_utf16().take(room).zip(target) {

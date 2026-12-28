@@ -1,5 +1,3 @@
-//! The tests share the desktop and its keyboard focus, so run them with `--test-threads=1`.
-
 #![cfg(windows)]
 
 mod screen;
@@ -142,7 +140,6 @@ fn the_title_names_the_file_and_its_links_follow() {
     assert!(!folders.note().exists(), "the old file is still there");
     session.close();
 
-    // Plan.md changed later, and still this is the note that opens.
     let session = Session::launch(&folders);
     session.type_text("!");
     folders.expect_file("Shopping list.md", "# Shopping list\nmilk!", PATIENCE);
@@ -167,7 +164,6 @@ fn folder_with(notes: &[(&str, &str)]) -> Folders {
     fs::create_dir(folders.notes()).unwrap();
     for (name, text) in notes {
         fs::write(folders.notes().join(name), text).unwrap();
-        // The last one is the newest, so it opens first.
         thread::sleep(Duration::from_millis(20));
     }
     folders
@@ -201,7 +197,6 @@ fn escape_returns_to_the_same_place() {
     session.press(&[VK_ESCAPE]);
     session.type_text("and ");
     folders.expect_note("one and two", PATIENCE);
-    // What was just typed is found too, and Enter then goes back to it.
     open_search(&session, "one and");
     session.press(&[VK_RETURN]);
     session.type_text("a half ");
@@ -217,7 +212,6 @@ fn search_creates_a_note() {
     session.press(&[VK_CONTROL, VK_RETURN]);
     session.type_text("first");
     folders.expect_file("Ideas new.md", "# Ideas: new\nfirst", PATIENCE);
-    // A note with this title exists now, so Ctrl+Enter opens it.
     open_search(&session, "NOTE");
     session.press(&[VK_CONTROL, VK_RETURN]);
     session.type_text("zero ");
@@ -240,7 +234,6 @@ fn a_hashtag_leads_to_the_other_notes_that_have_it() {
     ]);
     let session = Session::launch(&folders);
     session.expect_line("library 3");
-    // The caret is at the end of the hashtag. The first row is this note and the next one Bread.
     session.press(&[VK_CONTROL, VK_RETURN]);
     session.press(&[VK_DOWN]);
     session.press(&[VK_RETURN]);
@@ -271,13 +264,11 @@ fn a_link_leads_to_its_note_and_alt_left_back() {
     session.type_text(">");
     folders.expect_file("Bread.md", "># Bread", PATIENCE);
 
-    // The caret is where it was, and the first key after Alt is not lost.
     session.press(&[VK_MENU, VK_LEFT]);
     session.type_text("!");
     folders.expect_file("Tea.md", &tea.replace("[[bread", "[![bread"), PATIENCE);
     session.press(&[VK_BACK]);
 
-    // This note does not exist yet, so following the link creates it.
     session.press(&[VK_END]);
     session.press(&[VK_CONTROL, VK_RETURN]);
     session.type_text("x");
@@ -302,7 +293,6 @@ fn a_file_from_elsewhere_opens_and_saves_in_place() {
         folders.expect_file(name.to_str().unwrap(), text, PATIENCE);
     };
 
-    // Started with a file, as by a double click. Its title does not name it.
     let session = Session::launch_with(&folders, &read_me);
     session.expect_line("library 2");
     session.press(&[VK_END]);
@@ -310,12 +300,10 @@ fn a_file_from_elsewhere_opens_and_saves_in_place() {
     session.press(&[VK_DOWN]);
     expect(&read_me, "# Read me!\nfirst");
 
-    // Started again while it runs, it opens the file in a new window, which gets the keys.
     session.open(&folders, &other);
     session.type_text(">");
     expect(&other, ">other");
 
-    // The search still shows the notes folder, and from there Alt+Left leads back.
     open_search(&session, "plan");
     session.press(&[VK_RETURN]);
     session.type_text(">");
@@ -324,7 +312,6 @@ fn a_file_from_elsewhere_opens_and_saves_in_place() {
     session.type_text("an");
     expect(&other, ">another");
 
-    // A note in the folder is a note, however its path is written.
     let note = elsewhere.join("..").join("notes").join("note.MD");
     session.open(&folders, &note);
     session.type_text("# ");
@@ -355,7 +342,6 @@ fn a_file_opens_in_a_window_of_its_own() {
     folders.expect_file("b.md", "1b", PATIENCE);
     folders.expect_file("a.md", "a", Duration::ZERO);
 
-    // A note that is open already comes to the front in its own window.
     session.open(&folders, &a);
     assert!(session.is_in_front());
     session.type_text("2");
@@ -368,13 +354,11 @@ fn a_file_opens_in_a_window_of_its_own() {
     folders.expect_file("b.md", "13b", PATIENCE);
     assert_eq!(newest(&session), second, "a note is open twice");
 
-    // Closing the new window leaves the first one alone.
     session.ask_to_close();
     session.expect_visible(window, false);
     session.wait_until_idle();
     session.expect_visible(session.window, true);
 
-    // A closed main window has nothing to keep, so it shows the next file itself.
     session.click(400.0, 300.0);
     session.ask_to_close();
     session.expect_visible(session.window, false);
@@ -395,7 +379,6 @@ fn the_jump_list_has_five_recent_notes() {
     newest.reverse();
     assert_eq!(session.expect_line("jump "), newest[..5].join("|"));
 
-    // A changed note moves to the top.
     thread::sleep(Duration::from_millis(20));
     fs::write(folders.notes().join("a.md"), "changed").unwrap();
     assert_eq!(session.expect_line("jump "), "a|f|e|d|c");
@@ -442,7 +425,6 @@ fn the_tasks_of_the_jump_list_start_minchu() {
     session.quit();
 }
 
-/// How many notes are named after a day.
 fn day_notes(folders: &Folders) -> usize {
     let files = fs::read_dir(folders.notes()).unwrap();
     let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
@@ -458,7 +440,6 @@ fn a_quick_note_opens_while_the_window_is_closed() {
     session.ask_to_close();
     session.expect_visible(session.window, false);
 
-    // Closed again without a word, it leaves no file.
     session.open_quick_note();
     session.press(&[VK_ESCAPE]);
     session.expect_visible(session.quick, false);
@@ -470,7 +451,6 @@ fn a_quick_note_opens_while_the_window_is_closed() {
     let text = "Ask Jonas: shelf brackets\nand the drill";
     folders.expect_file("Ask Jonas shelf brackets.md", text, PATIENCE);
 
-    // The next one is empty again, and Ctrl+O goes on with it in the big window.
     session.open_quick_note();
     session.type_text("Tea");
     session.press(&[VK_CONTROL, VK_O]);
@@ -496,7 +476,6 @@ fn minchu_starts_in_the_tray_without_a_window() {
     folders.expect_file("two.md", "two", PATIENCE);
     fs::remove_file(folders.notes().join("two.md")).unwrap();
 
-    // The note may change before its window opens for the first time.
     fs::write(folders.note(), "one, changed").unwrap();
     let mut second = session::command(&folders).spawn().unwrap();
     assert!(second.wait().unwrap().success());
@@ -526,7 +505,6 @@ fn a_day_gets_a_file_only_once_something_is_typed() {
     let session = Session::launch(&folders);
     session.press(&[VK_CONTROL, VK_D]);
     session.type_text("Jonas rang\n");
-    // Ctrl+D goes on with the same day.
     open_search(&session, "plan");
     session.press(&[VK_CONTROL, VK_D]);
     session.type_text("twice");
@@ -537,7 +515,6 @@ fn a_day_gets_a_file_only_once_something_is_typed() {
     assert!(day.len() == 13 && digits == 8, "today is called {day}");
     let text = fs::read_to_string(folders.notes().join(day)).unwrap();
     let (title, rest) = text.split_once('\n').unwrap();
-    // Such as # Monday, 28 December.
     let (weekday, date) = title.split_once(", ").unwrap();
     let has_day = date.contains(|char: char| char.is_ascii_digit());
     let has_month = date.contains(char::is_alphabetic);
@@ -594,7 +571,6 @@ fn tab_completes_hashtags_and_links() {
     session.press(&[VK_TAB]);
     folders.expect_note("#baking", PATIENCE);
 
-    // The most used hashtag comes first, and Down shows the next one.
     session.type_text(" #b");
     session.press(&[VK_DOWN]);
     session.press(&[VK_TAB]);
@@ -604,7 +580,6 @@ fn tab_completes_hashtags_and_links() {
     session.press(&[VK_CONTROL, VK_Z]);
     folders.expect_note("#baking #balcony [[FL", PATIENCE);
 
-    // Without a suggestion these keys do what they always did.
     session.press(&[VK_ESCAPE]);
     session.press(&[VK_TAB]);
     session.type_text("\nx");
@@ -628,7 +603,6 @@ fn a_link_is_dotted_until_its_note_exists() {
     };
     let underline = |shot: &Shot, line: f32| {
         let (left, top) = column(shot.size().0);
-        // Between the brackets, which reach below the letters.
         let area = Area {
             left: left + 20.0,
             top: top + line * 30.0 + 24.0,
@@ -657,7 +631,6 @@ fn hashtags_can_be_browsed() {
     session.expect_line("library 2");
     Shot::take(&session, "hashtags");
     session.press(&[VK_RETURN]);
-    // Now the query is #one, which only A has.
     session.press(&[VK_RETURN]);
     session.type_text(">");
     folders.expect_file("A.md", ">#one #two", PATIENCE);
@@ -679,7 +652,6 @@ fn hashtags_are_underlined_and_code_is_plain() {
         right: left + 620.0,
         bottom: top + (number + 1.0) * 30.0,
     };
-    // Below the letters, where only the underline can be.
     let under = Area {
         top: top + 24.0,
         bottom: top + 29.0,
@@ -693,7 +665,6 @@ fn hashtags_are_underlined_and_code_is_plain() {
         let dimmed = shot.count(&line(number as f32), hint);
         assert_eq!(dimmed, 0, "line {number} is code and looks like Markdown");
     }
-    // Without the end of the block, the line after it is code as well.
     session.press(&[VK_BACK]);
     session.press(&[VK_BACK]);
     session.type_text("\n# mm");
@@ -715,7 +686,6 @@ fn undo_works_after_another_note_was_open() {
     session.press(&[VK_RETURN]);
     session.type_text("2");
     folders.expect_file("B.md", "2b", PATIENCE);
-    // Another program changes the first note while it is not open.
     fs::write(folders.notes().join("A.md"), "a1!").unwrap();
     open_search(&session, "A");
     session.press(&[VK_RETURN]);
@@ -735,7 +705,6 @@ fn a_deleted_note_is_in_the_recycle_bin() {
     Shot::take(&session, "delete");
     session.press(&[VK_RETURN]);
     session::expect_gone(&folders.notes().join("A.md"));
-    // Windows may drop keys that are pressed while it moves the file.
     session.wait_until_idle();
     session.type_text("next ");
     folders.expect_file("B.md", "next b", PATIENCE);
@@ -747,10 +716,7 @@ fn a_deleted_note_is_in_the_recycle_bin() {
     folders.expect_file("a new.md", "# a new\n", PATIENCE);
 }
 
-/// Finds what was deleted from `path`, and removes it from the Recycle Bin.
 fn recycled(path: &Path) -> Option<String> {
-    // The folder of a test has a name of its own, but Windows may spell those above it
-    // differently.
     let mut parts: Vec<_> = path.iter().rev().take(3).collect();
     parts.reverse();
     let ending = PathBuf::from_iter(parts);
@@ -814,9 +780,6 @@ fn search_replaces_the_note_on_the_screen() {
     let shot = Shot::take(&session, "search");
     let page = page_color(&session);
     let (left, top) = column(shot.size().0);
-    // The mark at the left edge of the selected row, which is the first one.
-    // Rows reach 16 past the column, so that their text lines up with it. The column's edge is
-    // rounded to a whole pixel.
     let mark = Area {
         left: left - 17.0,
         top: top + 38.0 + 26.0,
@@ -968,7 +931,6 @@ fn misspelled_words_are_marked_once_they_are_finished() {
     let session = Session::launch(&folders);
     assert_eq!(session.expect_line("misspelled "), "korrektt");
 
-    // The word at the caret may still become right.
     session.press(&[VK_CONTROL, VK_END]);
     session.type_text("\nsome mispeled");
     session.wait_until_idle();
@@ -977,7 +939,6 @@ fn misspelled_words_are_marked_once_they_are_finished() {
     assert_eq!(session.expect_line("misspelled "), "korrektt|mispeled");
     Shot::take(&session, "spelling");
 
-    // Shift+F10 opens the menu at the caret. The first row is the best suggestion.
     session.press(&[VK_CONTROL, VK_LEFT]);
     session.press(&[VK_LEFT]);
     session.press(&[VK_SHIFT, VK_F10]);
@@ -989,8 +950,6 @@ fn misspelled_words_are_marked_once_they_are_finished() {
     session.close();
 }
 
-/// Windows 11 shows the snap layouts over a window that can be maximised, while the mouse is
-/// where the window says that its Maximise button is.
 #[test]
 fn windows_can_show_snap_layouts_over_the_maximise_button() {
     let folders = Folders::with_note("one");
@@ -1000,7 +959,6 @@ fn windows_can_show_snap_layouts_over_the_maximise_button() {
     assert_eq!(style & needed, needed);
 
     for maximized in [true, false] {
-        // The second of three buttons, each 46 wide, so its middle is 69 from the right.
         let (x, y) = (session.client_width() - 69.0, 22.0);
         assert_eq!(session.hit_test(x, y), HTMAXBUTTON);
         session.click(x, y);
@@ -1074,8 +1032,6 @@ fn changes_on_both_sides_are_both_kept() {
     let folders = Folders::with_note("both");
     let session = Session::launch(&folders);
     session.wait_until_idle();
-    // Nobody else can open the note while the other program holds it like this, so the typed
-    // text is certainly not saved before the other change.
     let mut other = fs::File::options()
         .write(true)
         .share_mode(0)
@@ -1101,7 +1057,6 @@ fn a_note_that_cannot_be_saved_keeps_its_window() {
     session.type_text("Important");
     session.ask_to_close();
     session.expect_dialog();
-    // The answer that Enter gives must be the safe one.
     session.press(&[VK_RETURN]);
 
     fs::remove_file(folders.notes()).unwrap();
@@ -1203,7 +1158,6 @@ fn check_only_text(session: &Session, shot: &Shot) {
     check_colors(session, shot, |_, _| false);
 }
 
-/// Like `check_only_text`, but `may_be_accent` says where else the accent may be.
 fn check_colors(session: &Session, shot: &Shot, may_be_accent: impl Fn(f32, f32) -> bool) {
     let page = page_color(session);
     let caret = parse_color(&session.latest("caret "));

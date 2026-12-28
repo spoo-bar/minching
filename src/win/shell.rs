@@ -1,7 +1,3 @@
-//! Window messages change small things at once and queue everything that touches the text as a
-//! [`Command`]. The main loop runs the commands when no message, text service or borrow is
-//! active. That gives edits, dialogs and notifications a place where nothing can re-enter.
-
 use super::app::{
     Action, App, Choice, Control, Folder, Motion, Postbox, TIMER_CHROME, WM_FILE_EVENT,
     WM_FOLDER_CHANGED, WM_LIBRARY,
@@ -9,7 +5,7 @@ use super::app::{
 use super::frame;
 use super::jump::JumpList;
 use super::menu::Menu;
-use super::paint::Painter;
+use super::paint::{Painter, Presented};
 use super::spell::WM_SPELLING;
 use super::system::{self, Request, Trace};
 use super::tray::{Tray, TrayChoice, WM_TRAY};
@@ -17,7 +13,7 @@ use super::tsf::TextInput;
 use super::view::{Fonts, LINE_HEIGHT};
 use crate::autosave::FileEvent;
 use crate::document::EditKind;
-use crate::settings::{Placement, QuickNoteKeys, Settings};
+use crate::settings::{QuickNoteKeys, Settings, WorkspacePlacement};
 use crate::shortcut::Shortcut;
 use crate::store::{self, OpenNote};
 use crate::theme::{Mode, Palette};
@@ -45,7 +41,6 @@ use windows_canvas::{GpuDevice, Vector2};
 const TIMER_DRAG: usize = 2;
 const CLIENT: TRACKMOUSEEVENT_FLAGS = TRACKMOUSEEVENT_FLAGS(0);
 const WM_COLORS: u32 = WM_APP + 1;
-/// The Enter key or the space bar on the tray icon.
 const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
 
 enum TextChoice {
@@ -65,66 +60,41 @@ pub enum Command {
     ChooseFolder,
     ComeForward,
     TakeFileEvents,
-    /// The Enter key without Ctrl.
     Enter,
-    /// The Tab key without Ctrl or Shift.
     Tab,
     Search,
-    /// The Escape key.
     Back,
-    /// Follows a row of the search.
     Choose(usize),
-    /// In a search, creates a note from the query. In a note, follows the hashtag at the caret.
     CtrlEnter,
-    /// Follows the hashtag at a point of the note, if there is one.
     FollowAt(Vector2),
-    /// Goes back to the note that was open before.
     Previous,
-    /// Opens today's daily note.
     Today,
-    /// From a daily note, opens the next one, or the one before.
-    Day {
-        later: bool,
-    },
+    Day { later: bool },
     FinishStart,
-    /// Opens the quick note, or brings it to the front.
     QuickNote,
-    /// Shows a window with what was the quick note, if that has a file.
     TakeOver(Option<PathBuf>),
-    /// Opens the quick note in a big window.
     OpenFullSize,
     TrayMenu,
-    /// Opens the menu of the text at a point of the client area, or at the caret.
     TextMenu(Option<Vector2>),
-    /// Does what another start of Minchu was for.
     Serve(Request),
     Close,
-    /// Ends the app. Without `ask`, also when a note cannot be saved.
-    Quit {
-        ask: bool,
-    },
+    Quit { ask: bool },
 }
 
-/// What a window is for, and the note it starts with.
 pub enum Opens {
-    /// The main window, with the note that was asked for or the last one.
     Main,
     QuickNote,
-    /// One more window.
     Note(NewWindow),
 }
 
 pub struct NewWindow {
     pub note: OpenNote,
-    /// It is there to be read, not to go on writing at its end.
     pub at_top: bool,
 }
 
-/// The main window and those beside it, in the order they were opened, without the quick note.
 #[derive(Default)]
 pub struct Windows {
     shells: RefCell<Vec<Weak<Shell>>>,
-    /// Windows that the main loop has still to open.
     wanted: RefCell<VecDeque<NewWindow>>,
 }
 
@@ -144,22 +114,18 @@ impl Windows {
         shells.iter().filter_map(Weak::upgrade).collect()
     }
 
-    /// The window on the screen that shows the note at `path`. Two windows with the same note
-    /// would save over each other.
     fn showing(&self, path: &Path) -> Option<Rc<Shell>> {
         let mut shells = self.all().into_iter();
         shells.find(|shell| shell.is_visible() && shell.with(|app| app.is_open(path)) == Some(true))
     }
 
-    /// Where to put one more window: a step away from the newest one.
-    fn next_placement(&self) -> Option<Placement> {
+    fn next_placement(&self) -> Option<WorkspacePlacement> {
         let shells = self.all();
         let newest = shells.iter().rev().find(|shell| shell.is_visible())?;
         frame::placement_beside(newest.hwnd)
     }
 }
 
-/// What all windows use.
 #[derive(Clone)]
 pub struct Shared {
     pub windows: Rc<Windows>,
@@ -170,7 +136,6 @@ pub struct Shared {
     pub jump: Rc<JumpList>,
 }
 
-/// Messages with numbers that Windows chooses.
 #[derive(Clone, Copy)]
 pub struct Messages {
     pub activate: u32,
@@ -178,9 +143,7 @@ pub struct Messages {
     pub taskbar: u32,
 }
 
-/// The graphics device, made again after it was lost.
 pub struct Graphics {
-    /// The first one, which another thread makes while the window is set up.
     first: Cell<Option<JoinHandle<Handover>>>,
     device: RefCell<Option<GpuDevice>>,
 }
@@ -220,12 +183,9 @@ impl Graphics {
 pub struct Places {
     pub settings_file: PathBuf,
     pub settings: Settings,
-    /// From the command line. Wins over the settings.
     pub notes_dir: Option<PathBuf>,
     pub default_notes_dir: PathBuf,
-    /// The settings are not in their usual place, so this copy must not change how Windows starts.
     pub is_portable: bool,
-    /// From the command line, to do first.
     pub request: Option<Request>,
 }
 
@@ -258,7 +218,6 @@ impl Places {
         !self.is_portable && !system::is_packaged()
     }
 
-    /// Changes the settings and keeps them for the next start.
     fn change_settings(&mut self, change: impl FnOnce(&mut Settings)) {
         let before = self.settings.clone();
         change(&mut self.settings);
@@ -275,27 +234,19 @@ struct Click {
     count: u32,
 }
 
-/// A window with a note in it: the main one, one beside it, or the small one for a quick note.
-/// Only the main one looks after the tray and the settings.
 pub struct Shell {
     hwnd: HWND,
     is_main: bool,
     is_quick: bool,
     windows: Rc<Windows>,
-    /// The main loop must destroy the window.
     is_closed: Cell<bool>,
-    /// The main window's quick note, and the other way round.
     other: RefCell<Weak<Shell>>,
     tray: RefCell<Option<Tray>>,
     jump: Rc<JumpList>,
-    /// The window has been on the screen, so it is set up.
     was_shown: Cell<bool>,
-    /// The first note was opened as a file, so it is there to be read.
     starts_at_top: Cell<bool>,
-    /// Everything that comes after the first frame is running.
     is_ready: Cell<bool>,
     has_background: Cell<bool>,
-    /// The app that was in front before the quick note.
     returns_to: Cell<HWND>,
     app: RefCell<App>,
     painter: RefCell<Option<Painter>>,
@@ -303,14 +254,11 @@ pub struct Shell {
     graphics: Rc<Graphics>,
     text_input: OnceCell<TextInput>,
     commands: RefCell<VecDeque<Command>>,
-    /// The main loop is dispatching a message and will look at the queue afterwards.
     dispatching: Cell<bool>,
-    /// The area whose leave message is still to come.
     tracked: Cell<Option<TRACKMOUSEEVENT_FLAGS>>,
     pressed: Cell<Option<Control>>,
     last_click: Cell<Option<Click>>,
     high_surrogate: Cell<Option<u16>>,
-    /// The window is being put in its place, with a size that already suits that monitor.
     placing: Cell<bool>,
     colors: UISettings,
     mode: Cell<Mode>,
@@ -382,7 +330,6 @@ impl Shell {
             was_shown: Cell::new(false),
             starts_at_top: Cell::new(matches!(opened_file, Some(Ok(())))),
             is_ready: Cell::new(false),
-            // The other windows open after that has started.
             has_background: Cell::new(!is_main),
             returns_to: Cell::new(HWND::default()),
             app: RefCell::new(app),
@@ -429,20 +376,15 @@ impl Shell {
         self.text_input.get()
     }
 
-    /// `None` only if the app is in use further up the stack. The design rules that out, and
-    /// if it happens anyway a lost message is better than a crash.
     pub fn with<R>(&self, f: impl FnOnce(&mut App) -> R) -> Option<R> {
         self.app.try_borrow_mut().ok().map(|mut app| f(&mut app))
     }
 
-    /// Runs `command` from the main loop, after the current message.
     pub fn queue(&self, command: Command) {
         self.commands.borrow_mut().push_back(command);
         self.wake();
     }
 
-    /// Makes the main loop look at the queue and the events, even if this message came in while
-    /// it was waiting for one.
     pub fn wake(&self) {
         if !self.dispatching.get() {
             let _ = unsafe { PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0)) };
@@ -590,8 +532,6 @@ impl Shell {
         }
     }
 
-    /// Shows a note that was asked for outside this window. While this window is on the screen it
-    /// keeps its own note, and the other one gets a new window.
     fn open_beside(&self, choice: Choice) {
         let dir = self.places.borrow().notes_dir();
         let today = system::local_date(SystemTime::now());
@@ -623,13 +563,11 @@ impl Shell {
         }
     }
 
-    /// Says in this window why another one did not open.
     pub fn report_not_opened(&self, reason: &str) {
         self.come_forward();
         self.with(|app| app.set_notice(format!("Not opened: {reason}")));
     }
 
-    /// Shows the window of this note instead, if it is not this one. `false` without one.
     fn switch_to(&self, path: &Path) -> bool {
         let shell = self.windows.showing(path);
         let Some(shell) = shell.filter(|shell| shell.hwnd != self.hwnd) else {
@@ -663,7 +601,6 @@ impl Shell {
             Choice::Open(path) if self.switch_to(path) => return,
             _ => {}
         }
-        // The note stays open if it cannot be saved, and the footer then says why.
         let saved = self.with(|app| app.flush().is_ok());
         self.take_file_events();
         if saved != Some(true) {
@@ -674,7 +611,6 @@ impl Shell {
         let left = self.with(|app| app.note_path()).flatten();
         let (opened, stays_at_end) = match choice {
             Choice::Delete => {
-                // After the save above, so that the Recycle Bin gets the latest text.
                 let Some(Some(path)) = self.with(|app| app.note_path()) else {
                     return;
                 };
@@ -687,7 +623,6 @@ impl Shell {
                 }
                 deleted = Some(path);
                 let last = store::open_last_note(&dir, None).map(|note| {
-                    // Another window has that one, so this one gets an empty note.
                     match self.windows.showing(&note.path) {
                         Some(_) => store::quick_note(&dir),
                         None => note,
@@ -698,13 +633,11 @@ impl Shell {
             Choice::Create(title) => (store::create(&dir, &title), true),
             Choice::Open(path) => (store::open_path(&path), false),
             Choice::TakeOver(path) => (store::open_path(&path), true),
-            // The caret goes to the end, where the day goes on.
             Choice::Today => {
                 let title = system::day_title(today);
                 (store::open_day(&dir, today, &title), true)
             }
             Choice::Previous => {
-                // Another program may have moved or deleted some of them.
                 let mut previous = std::iter::from_fn(|| self.with(App::take_previous).flatten());
                 let Some(note) = previous.find_map(|path| store::open_path(&path).ok()) else {
                     return;
@@ -717,7 +650,6 @@ impl Shell {
             Choice::CreateTagged(tag) => (store::create_tagged(&dir, &tag), true),
             Choice::Stay | Choice::Tag(_) => return,
         };
-        // Another window may have chosen another folder.
         let folder = self.places.borrow().folder();
         self.with(|app| match opened {
             Ok(note) => {
@@ -745,8 +677,6 @@ impl Shell {
 
     fn take_file_events(&self) {
         while let Some(Some(event)) = self.with(|app| app.next_file_event()) {
-            // A new text would pull the old one out from under an unfinished word. Ending the
-            // word can count as typing, and then the window keeps its text.
             if let (FileEvent::Changed(_), Some(input)) = (&event, self.text_input()) {
                 input.end_composition();
             }
@@ -755,7 +685,6 @@ impl Shell {
         self.remember_note();
     }
 
-    /// The next launch opens the same note.
     fn remember_note(&self) {
         if !self.is_main {
             return;
@@ -808,7 +737,6 @@ impl Shell {
     }
 
     fn finish_start(self: &Rc<Self>) {
-        // Without TSF, typing still works through WM_CHAR.
         if let Ok(input) = TextInput::activate(self) {
             let _ = self.text_input.set(input);
         }
@@ -835,14 +763,11 @@ impl Shell {
         self.other.borrow().upgrade()
     }
 
-    /// Sets up the tray and the keys for a quick note, once the main window needs nothing more.
     pub fn start_background(self: &Rc<Self>, quick: Option<&Rc<Self>>) {
         if let Some(quick) = quick {
             self.other.replace(Rc::downgrade(quick));
             quick.other.replace(Rc::downgrade(self));
             quick.finish_start();
-            // Drawing for the first time takes longest, so that is done before the keys are
-            // pressed.
             quick.place_quick_note(HWND::default());
             let _ = quick.render();
         }
@@ -856,7 +781,6 @@ impl Shell {
                 settings.start_with_windows.get_or_insert(true);
             });
             if places.settings.start_with_windows == Some(true) {
-                // Again at every start, because the exe may have moved.
                 let _ = system::start_with_windows(true);
             }
         }
@@ -867,13 +791,11 @@ impl Shell {
             trace.line(format_args!("ready"));
         }
         self.has_background.set(true);
-        // In the tray, nothing needs the other notes before the window opens.
         if self.is_ready.get() {
             self.with(App::read_library);
         }
     }
 
-    /// Opens a quick note with these keys from now on.
     fn use_keys(&self, keys: Option<Shortcut>) {
         const ID: i32 = 1;
         let _ = unsafe { UnregisterHotKey(Some(self.hwnd), ID) };
@@ -992,10 +914,8 @@ impl Shell {
         }
     }
 
-    /// Shows the window, wherever it is.
     pub fn come_forward(&self) {
         if !self.was_shown.get() {
-            // Minchu started without a window, maybe long ago.
             let opened = self.places.borrow().open_note();
             if let Ok((note, folder)) = opened {
                 self.with(|app| app.open_note(&note, folder));
@@ -1012,16 +932,10 @@ impl Shell {
         }
     }
 
-    /// Shows a hidden window with a frame that is already drawn, in front of all others.
-    ///
-    /// Windows takes about 13 ms to give a window the focus, so the window is on the screen before
-    /// that. Until it is in front, only a topmost window is sure to be above the others.
     fn appear(&self) {
         self.cloak(true);
         self.move_to(HWND_TOPMOST, SWP_SHOWWINDOW);
-        // Its first frame has a caret, although the focus is still to come.
-        self.with(|app| app.focused = true);
-        let drawn = self.render();
+        let drawn = self.render_as_if_focused();
         self.cloak(false);
         if drawn.is_ok()
             && let Some(trace) = &self.trace
@@ -1030,7 +944,15 @@ impl Shell {
         }
         let _ = unsafe { SetForegroundWindow(self.hwnd) };
         self.move_to(HWND_NOTOPMOST, SET_WINDOW_POS_FLAGS(0));
-        // Without the focus after all, there must be no caret.
+        self.show_actual_focus();
+    }
+
+    fn render_as_if_focused(&self) -> Result<()> {
+        self.with(|app| app.focused = true);
+        self.render()
+    }
+
+    fn show_actual_focus(&self) {
         let focused = unsafe { GetFocus() } == self.hwnd;
         self.with(|app| {
             if app.focused != focused {
@@ -1040,7 +962,6 @@ impl Shell {
         });
     }
 
-    /// Changes only what is in front of the window, and what `flags` say.
     fn move_to(&self, place: HWND, flags: SET_WINDOW_POS_FLAGS) {
         let flags = flags | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
         let _ = unsafe { SetWindowPos(self.hwnd, Some(place), 0, 0, 0, 0, flags) };
@@ -1068,7 +989,6 @@ impl Shell {
         self.placing.set(false);
     }
 
-    /// Starts with an empty note, in the folder that is used now.
     fn start_quick_note(&self) {
         let places = self.places.borrow();
         let (note, folder) = (store::quick_note(&places.notes_dir()), places.folder());
@@ -1076,7 +996,6 @@ impl Shell {
         self.with(|app| app.open_note(&note, folder));
     }
 
-    /// Saves the quick note and hides its window, or keeps that open if the note cannot be saved.
     fn finish_quick_note(&self, open_full_size: bool) {
         self.end_composition();
         let saved = self.with(|app| app.flush().is_ok());
@@ -1097,7 +1016,6 @@ impl Shell {
         let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
     }
 
-    /// Saves everything. `false` if that failed and the user wants to stay.
     fn save_all(&self, ask: bool) -> bool {
         self.end_composition();
         if let Some(Err(error)) = self.with(|app| app.flush())
@@ -1113,7 +1031,6 @@ impl Shell {
         true
     }
 
-    /// Closes the window. After the main one, Minchu goes on running in the tray.
     fn close(&self) {
         if self.is_quick {
             return self.finish_quick_note(false);
@@ -1125,16 +1042,13 @@ impl Shell {
             return self.is_closed.set(true);
         }
         if self.tray.borrow().is_none() {
-            // Without an icon there would be no way to quit.
             return self.quit(true);
         }
         let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
-        // It takes memory, and drawing makes a new one.
         self.painter.replace(None);
         self.tell_about_tray();
     }
 
-    /// Says once that closing the window does not quit.
     fn tell_about_tray(&self) {
         let mut places = self.places.borrow_mut();
         if places.settings.knows_tray || places.is_portable {
@@ -1191,7 +1105,6 @@ impl Shell {
         }
     }
 
-    /// Shows the window for the first time, with its first frame already drawn.
     pub fn show(&self) -> Result<()> {
         self.was_shown.set(true);
         let placement = if self.is_main {
@@ -1230,7 +1143,6 @@ impl Shell {
             unsafe { DwmSetWindowAttribute(self.hwnd, attribute, (&raw const on).cast(), size) };
     }
 
-    /// Draws one frame and shows it. Rebuilds the painter once if the graphics device is lost.
     pub fn render(&self) -> Result<()> {
         let _ = unsafe { ValidateRect(Some(self.hwnd), None) };
         let Ok(mut painter) = self.painter.try_borrow_mut() else {
@@ -1253,8 +1165,8 @@ impl Shell {
                 None => None,
             };
             match drawn {
-                Some(Ok(true)) | None => return Ok(()),
-                Some(Ok(false)) => {}
+                Some(Ok(Presented::OnScreen)) | None => return Ok(()),
+                Some(Ok(Presented::DeviceLost)) => {}
                 Some(Err(error)) => result = Err(error),
             }
             *painter = None;
@@ -1268,7 +1180,6 @@ impl Shell {
             let _ = unsafe { ValidateRect(Some(self.hwnd), None) };
             return;
         }
-        // Whatever comes next, a resize or a key, draws again.
         if self.render().is_ok()
             && let Some(trace) = &self.trace
         {
@@ -1276,7 +1187,6 @@ impl Shell {
         }
         self.with(|app| {
             app.schedule_chrome();
-            // After the frame, which must not wait for this.
             if self.is_ready.get() {
                 app.check_spelling();
             }
@@ -1288,7 +1198,6 @@ impl Shell {
             return;
         }
         if let Ok(mut painter) = self.painter.try_borrow_mut() {
-            // Without a painter, render() builds one that fits.
             *painter = painter
                 .take()
                 .and_then(|painter| painter.resized(self.hwnd).ok());
@@ -1304,8 +1213,6 @@ impl Shell {
         });
     }
 
-    /// Asks for one message when the mouse leaves an area: the client area, or with
-    /// `TME_NONCLIENT` the frame.
     fn track_leave(&self, area: TRACKMOUSEEVENT_FLAGS) {
         if self.tracked.replace(Some(area)) == Some(area) {
             return;
@@ -1320,14 +1227,12 @@ impl Shell {
     }
 
     fn on_leave(&self, area: TRACKMOUSEEVENT_FLAGS) {
-        // The mouse may already be in the other area, and then that one decides.
         if self.tracked.get() == Some(area) {
             self.tracked.set(None);
             self.with(|app| app.hover(None));
         }
     }
 
-    /// The window procedure. `None` leaves the message to Windows.
     pub fn on_message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
         let hwnd = self.hwnd;
         match message {
@@ -1361,7 +1266,7 @@ impl Shell {
                 self.queue(key_command(wparam)?);
             }
             WM_CHAR => self.on_char(wparam.0 as u16),
-            // Alt with another key. Ctrl with Alt is AltGr, which types characters.
+            // Ctrl with Alt is AltGr, which types characters.
             WM_SYSKEYDOWN if !is_down(VK_CONTROL) => match VIRTUAL_KEY(wparam.0 as u16) {
                 VK_LEFT => self.queue(Command::Previous),
                 VK_UP => self.queue(Command::Day { later: false }),
@@ -1450,7 +1355,6 @@ impl Shell {
             WM_HOTKEY => self.queue(Command::QuickNote),
             WM_TRAY => match lparam.0 as u32 & 0xFFFF {
                 WM_CONTEXTMENU => self.queue(Command::TrayMenu),
-                // By mouse, or by key.
                 NIN_SELECT | NIN_KEYSELECT => self.queue(Command::ComeForward),
                 _ => {}
             },
@@ -1463,7 +1367,6 @@ impl Shell {
 
             WM_CLOSE => self.queue(Command::Close),
             WM_QUERYENDSESSION => {
-                // Windows then shows this app as the one that prevents the shutdown.
                 let saved = self.with(|app| app.flush().is_ok());
                 return Some(isize::from(saved != Some(false)));
             }
@@ -1517,7 +1420,6 @@ impl Shell {
     }
 
     fn on_char(&self, unit: u16) {
-        // A character outside the basic plane arrives as two messages.
         let high = self.high_surrogate.take();
         if (0xD800..0xDC00).contains(&unit) {
             self.high_surrogate.set(Some(unit));
@@ -1581,7 +1483,6 @@ impl Shell {
         self.queue(Command::Act(Action::Press { at, clicks, extend }));
     }
 
-    /// 2 for a double click and 3 for a triple click.
     fn count_click(&self, at: POINT) -> u32 {
         unsafe {
             let time = GetMessageTime();
@@ -1624,8 +1525,7 @@ impl Shell {
     }
 
     fn on_wheel(&self, wparam: WPARAM) {
-        // Precise touchpads send fractions of the 120 units of one notch.
-        let notches = f32::from((wparam.0 >> 16) as i16) / 120.0;
+        let notches = f32::from((wparam.0 >> 16) as i16) / WHEEL_DELTA as f32;
         let mut lines = 3u32;
         let _ = unsafe {
             SystemParametersInfoW(
