@@ -5,6 +5,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::UI::ViewManagement::{UIColorType, UISettings};
 use windows::Win32::Foundation::{
@@ -17,7 +18,9 @@ use windows::Win32::Globalization::{
 };
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, CoCreateInstance, CoIncrementMTAUsage, CoTaskMemFree,
+};
 use windows::Win32::System::DataExchange::{
     COPYDATASTRUCT, CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard,
     SetClipboardData,
@@ -192,6 +195,18 @@ fn user_value(key: &str, name: &str) -> Option<String> {
     result.ok().ok()?;
     let end = text.iter().position(|&unit| unit == 0)?;
     Some(String::from_utf16_lossy(&text[..end]))
+}
+
+/// Keeps what background threads load of Windows until the process ends.
+///
+/// The `windows` crate remembers such components, and uses them again on other threads. Without
+/// this, Windows unloads them with the last background thread that uses COM, and the next use
+/// crashes.
+pub fn keep_components() {
+    static KEPT: Once = Once::new();
+    KEPT.call_once(|| {
+        let _ = unsafe { CoIncrementMTAUsage() };
+    });
 }
 
 /// Whether the user wants misspelled words to be marked, from the typing settings of Windows.
