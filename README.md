@@ -1,18 +1,22 @@
 # Minchu
 
-A notes app for Windows 11 that opens fast and shows only your text. Notes are plain Markdown files, saved as you type.
+A notes app for Windows 11 that opens fast and shows only your text. Notes are plain Markdown files in `Documents\Notes`, saved as you type.
 
-Notes are in `Documents\Notes`. Press Ctrl+K to find a note by its title or text, or to create one with Ctrl+Enter. Type `#` there to browse your hashtags, such as `#baking`. In a note, Ctrl+Enter or a Ctrl+click follows a hashtag to the other notes that have it. `[[Shopping]]` is a link to the note with that title. Ctrl+Enter or a Ctrl+click follows it, and creates the note if it does not exist yet, which a dotted line shows. While you type a hashtag or link, Minchu suggests the rest: Tab accepts it, and Down shows the next match. Alt+Left goes back to the previous note. Ctrl+D opens the note for today, which gets a file such as `2026-12-21.md` once you type something. Alt+Up and Alt+Down go to the previous and the next day that has a note. Ctrl+Alt+N opens a small window for a quick note from any app. Closing the main window leaves Minchu running beside the clock. Right-click its icon there to quit, to choose other keys, or to stop it from starting with Windows. To delete the open note, type `delete` there and choose the row that offers it. The note goes to the Recycle Bin. The first heading is the note's title, and the file is named after it as soon as you leave that line. Links to the note, such as `[[Shopping]]`, change with it. It styles headings, bold text, lists and checkboxes (`- [ ]` or `[ ]` at the start of a line) as you type, and a click ticks a checkbox.
+## Shortcuts
 
-Misspelled words get a wavy line. Minchu uses the spell checker of Windows with every language in your Windows settings, and marks a word only if it is wrong in all of them. Right-click the word, or press Shift+F10 in it, for suggestions or to add it to your dictionary. To turn this off, turn off **Highlight misspelled words** in the typing settings of Windows.
+| Keys | Action |
+| --- | --- |
+| Ctrl+K | Find or create a note (Ctrl+Enter creates) |
+| Ctrl+D | Today's note |
+| Alt+Up / Alt+Down | Previous / next day with a note |
+| Alt+Left | Go back |
+| Ctrl+Enter or Ctrl+click | Follow a `[[link]]` or `#hashtag` |
+| Tab | Accept a suggested link or hashtag |
+| Ctrl+Alt+N | Quick note from any app |
 
-Right-click the taskbar icon for today's note, a quick note and the five notes that changed last.
+To delete the open note, press Ctrl+K and type `delete`. It goes to the Recycle Bin.
 
-Minchu can open any `.md` file. In File Explorer, right-click one, choose **Open with**, **Choose another app**, then Minchu and **Always**, and a double click opens it from then on. A file outside the notes folder is saved where it is, and keeps its name.
-
-While Minchu is open, a file that you open from File Explorer or the taskbar icon gets a new window. If the note is open already, its window comes to the front. Notes that you open from inside a window, for example with Ctrl+K, replace the one in it. Closing a new window closes only that note.
-
-You can edit the note in another program while Minchu has it open. Minchu shows the change at once. If both changed the note at the same time, Minchu keeps your text in the note and puts the other version beside it, for example in `Shopping (other version).md`.
+Closing the window keeps Minchu running beside the clock. Right-click its icon to quit or change settings.
 
 ## Build and test
 
@@ -27,7 +31,4 @@ The tests press real keys, so leave the keyboard and mouse alone while they run.
 
 ## Measure the speed
 
-1. Download the `minchu` artifact from the latest Performance run and extract it.
-2. Quit Minchu from its icon beside the clock, then run `.\minchu-perf.exe`. Leave the computer alone until it prints the results.
-3. Restart Windows, then run `.\minchu-perf.exe --cold` to measure the first launch after a restart.
-4. Close Notepad, then run `.\minchu-perf.exe --notepad` to compare Minchu with the Notepad on your computer: launch, key presses and memory. The Performance run on GitHub does the same, and shows the result in its summary.
+Download the `minchu` artifact from the latest Performance run, quit Minchu, and run `.\minchu-perf.exe`. Add `--cold` after a restart for first-launch time, or `--notepad` (with Notepad closed) to compare with Notepad.
