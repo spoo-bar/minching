@@ -97,12 +97,11 @@ It asks Minchu to quit, and only if that fails kills the process that it started
 
 ## Without a Windows desktop
 
-GitHub's `windows-latest` has a desktop that takes input. On your own branch, never on `main`:
+The `verify` job of the **CI** workflow (`.github/workflows/basic.yml`) runs `replay.ps1` for all features on GitHub's `windows-latest`, which has a desktop that takes input. It runs on every push, so:
 
-1. `cp .claude/skills/verify-minchu/windows-runner.yml .github/workflows/verify-minchu.yml`. To run only some features, add their names after `replay.ps1`. To drive something that no file covers, add it to the feature map first.
-2. Commit and push. The run is called **Verify Minchu**. The push starts the usual CI too.
-3. Read the log of the job, download the artifact `verify-minchu` and look at the pictures. A cloud session may not reach the host that serves artifacts. The log has the pictures too: save it with `gh api repos/{owner}/{repo}/actions/jobs/{job_id}/logs > job.log`, then run `python3 .claude/skills/verify-minchu/pictures.py job.log <folder>`.
-4. Delete `.github/workflows/verify-minchu.yml`, commit and push. The artifact stays on GitHub for its retention time.
+1. To drive something that no feature file covers, add it to the feature map.
+2. Commit and push to your own branch.
+3. Read the log of the `verify` job, download the artifact `verification` and look at the pictures. A cloud session may not reach the host that serves artifacts. The log has the pictures too: save it with `gh api repos/{owner}/{repo}/actions/jobs/{job_id}/logs > job.log`, then run `python3 .claude/skills/verify-minchu/pictures.py job.log <folder>`.
 
 Find a mistake sooner on Linux: `cargo check --all-targets --target x86_64-pc-windows-msvc` checks the Windows code, and `cargo test --lib` runs the tests of the parts that are not about Windows.
 

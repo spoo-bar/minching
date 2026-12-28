@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Takes the pictures out of a job log of windows-runner.yml.
+"""Takes the pictures out of the log of the verify job in CI.
 
 Usage: pictures.py job.log folder
 """
