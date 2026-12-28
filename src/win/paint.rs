@@ -223,19 +223,20 @@ impl Canvas<'_> {
     /// Marks misspelled words. A picture of the wave is much faster to draw than its many lines.
     fn waves(&self, words: &[Rect], palette: Palette) -> Result<()> {
         let mut wave = self.wave.borrow_mut();
-        let key = (palette.caret, self.scale);
+        let key = (palette.accent, self.scale);
         let picture = match &mut *wave {
             Some((drawn, picture)) if *drawn == key => picture,
             wave => {
-                let (pixels, width, height) = wave_pixels(palette.caret, self.scale);
+                let (pixels, width, height) = wave_pixels(palette.accent, self.scale);
                 let picture = self.session.create_bitmap(&pixels, width, height)?;
                 &mut wave.insert((key, picture)).1
             }
         };
+        const BELOW_BASELINE: f32 = 1.5;
         let snap = |dips: f32| (dips * self.scale).round() / self.scale;
         let (width, height) = (picture.width() / self.scale, picture.height() / self.scale);
         for word in words {
-            let (left, top) = (snap(word.left), snap(word.bottom - 7.0));
+            let (left, top) = (snap(word.left), snap(word.bottom + BELOW_BASELINE));
             let whole = Rect::from_xywh(left, top, width, height);
             let part = Rect::from_xywh(left, top, word.width().min(width), height);
             self.session.with_clip(&part, || {

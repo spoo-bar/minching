@@ -252,10 +252,14 @@ impl Paragraph {
         rects
     }
 
-    /// The rectangles of all `errors`. They are kept, because most keys change only one line.
+    /// The rectangles of all `errors`, down to the baseline of each. They are kept, because most keys change only one line.
     pub fn error_rects(&mut self, errors: &[Range<usize>]) -> &[Rect] {
         if self.errors.0 != errors {
             let rects = errors.iter().flat_map(|error| self.rects(error.clone()));
+            let rects = rects.map(|rect| Rect {
+                bottom: rect.top + self.baseline,
+                ..rect
+            });
             self.errors = (errors.to_vec(), rects.collect());
         }
         &self.errors.1
