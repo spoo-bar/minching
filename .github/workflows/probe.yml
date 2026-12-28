@@ -8,21 +8,30 @@ jobs:
   probe:
     runs-on: windows-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked --no-run --test tsf
       - shell: pwsh
         run: |
-          $exe = (Get-ChildItem target\debug\deps\tsf-*.exe)[0].FullName
-          $bad = 0
-          foreach ($i in 1..15) { & $exe --test-threads=1 *> out.txt; if ($LASTEXITCODE) { $bad++; "run $i exit $LASTEXITCODE"; Get-Content out.txt -Tail 4 } }
-          "CRASHES $bad of 15"
-          $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
-          Test-Path $cdb
-          $env:_NT_SYMBOL_PATH = "$pwd\target\debug\deps;srv*C:\symbols*https://msdl.microsoft.com/download/symbols"
-          foreach ($i in 1..6) {
-            & $cdb -g -G -c ".exr -1;r;kn 50;~*kn 25;q" $exe --test-threads=1 > cdb.txt 2>&1
-            if (Select-String -Quiet 'c0000005' cdb.txt) { Get-Content cdb.txt -Tail 400; break }
+          function Build($name) {
+            Remove-Item target\debug\deps\tsf-*.exe -ErrorAction Ignore
+            cargo test --locked --no-run --test tsf
+            if ($LASTEXITCODE) { throw 'build' }
+            Copy-Item (Get-ChildItem target\debug\deps\tsf-*.exe)[0].FullName "$name.exe"
+          }
+          Build new
+          git checkout 5fda189 -- src/win/spell.rs
+          (Get-Item src/win/spell.rs).LastWriteTime = Get-Date
+          Build old
+          foreach ($name in 'old', 'new', 'old', 'new') {
+            $bad = 0
+            foreach ($i in 1..15) { & ".\$name.exe" --test-threads=1 *> out.txt; if ($LASTEXITCODE) { $bad++ } }
+            Write-Host "RESULT $name failed $bad of 15"
           }
           exit 0

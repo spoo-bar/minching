@@ -79,7 +79,7 @@ jobs:
           cp "target/release/$app.exe" "$GITHUB_WORKSPACE/baseline.exe"
       - name: Measure
         run: |
-          baseline=baseline.exe
+          baseline=./baseline.exe
           args=()
           if [ -f "$baseline" ]; then args=(--baseline "$baseline"); fi
           target/release/minchu-perf.exe "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
