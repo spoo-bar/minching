@@ -1,15 +1,8 @@
-//! What each line of a note looks like, and a note's title, hashtags and links. Every range is in
-//! bytes.
-//!
-//! The look of a line depends on that line alone, except that nothing in a code block is Markdown.
-//! [`code_blocks`] finds those.
-
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Block {
     Text,
-    /// With its level, from 1 to 6.
     Heading(u8),
     Item,
     Task(Task),
@@ -17,17 +10,13 @@ pub enum Block {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Task {
-    /// Where the `-` is, or the `[` without one. A checkbox is drawn in place of everything from
-    /// here to the body.
     pub start: usize,
-    /// The character between the brackets.
     pub state: usize,
     pub done: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
-    /// A Markdown symbol, which is dimmed.
     Symbol,
     Bold,
 }
@@ -35,13 +24,9 @@ pub enum Style {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
     pub block: Block,
-    /// Where the text starts, after a heading's or list item's marker and one space.
     pub body: usize,
-    /// In order and apart from each other, all of them in the body.
     pub spans: Vec<(Range<usize>, Style)>,
-    /// The hashtags with their `#`, which can lie in bold text.
     pub tags: Vec<Range<usize>>,
-    /// The titles between `[[` and `]]`.
     pub links: Vec<Range<usize>>,
 }
 
@@ -58,23 +43,32 @@ impl Line {
     }
 }
 
-/// The line with spaces in place of everything that is not prose: symbols, code, hashtags, links,
-/// addresses, and names such as `main.rs` or `F12`. It has as many bytes as the line.
 pub fn prose(line: &str) -> String {
+    let prose = blank_out(line, not_prose(line));
+    let names = words(&prose)
+        .filter(|(_, word)| is_name(word))
+        .map(|(start, word)| start..start + word.len())
+        .collect();
+    blank_out(&prose, names)
+}
+
+fn not_prose(line: &str) -> Vec<Range<usize>> {
     let parsed = Line::parse(line);
     let mut hidden = parsed.tags;
     hidden.push(0..parsed.body);
-    let symbols = parsed.spans.into_iter();
-    hidden.extend(symbols.filter_map(|(range, style)| (style == Style::Symbol).then_some(range)));
+    for (range, style) in parsed.spans {
+        if style == Style::Symbol {
+            hidden.push(range);
+        }
+    }
     let mut at = parsed.body;
-    while let Some(char) = line[at..].chars().next() {
+    while let Some(char) = char_at(line, at) {
         let start = at;
         at = match char {
             '\\' => after_escape(line, at),
             '`' => after_code(line, at),
             '[' if line[at..].starts_with("[[") => after_link(line, at),
             '[' if after_link(line, at) > at + 1 => {
-                // The text of [a link](address) is prose.
                 let end = after_link(line, at);
                 let middle = line[at..end].find("](").map_or(at, |middle| at + middle);
                 hidden.push(middle..end);
@@ -87,27 +81,26 @@ pub fn prose(line: &str) -> String {
         };
         hidden.push(start..at);
     }
-    let hide = |text: &str, hidden: Vec<Range<usize>>| {
-        let mut bytes = text.as_bytes().to_vec();
-        for range in hidden {
-            bytes[range].fill(b' ');
-        }
-        String::from_utf8(bytes).unwrap_or_default()
-    };
-    let prose = hide(line, hidden);
-    let mut names = Vec::new();
-    let mut start = 0;
-    for word in prose.split(char::is_whitespace) {
-        if is_name(word) {
-            names.push(start..start + word.len());
-        }
-        start += word.len();
-        start += prose[start..].chars().next().map_or(0, char::len_utf8);
-    }
-    hide(&prose, names)
+    hidden
 }
 
-/// Whether a dictionary cannot know this word, such as an address, a file or a number.
+fn blank_out(text: &str, hidden: Vec<Range<usize>>) -> String {
+    let mut bytes = text.as_bytes().to_vec();
+    for range in hidden {
+        bytes[range].fill(b' ');
+    }
+    String::from_utf8(bytes).unwrap_or_default()
+}
+
+fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut next = 0;
+    text.split_inclusive(char::is_whitespace).map(move |word| {
+        let start = next;
+        next += word.len();
+        (start, word.trim_end())
+    })
+}
+
 fn is_name(word: &str) -> bool {
     let word = word.trim_matches(|char: char| !char.is_alphanumeric());
     let dot_inside = word.trim_end_matches('.').contains('.');
@@ -115,7 +108,6 @@ fn is_name(word: &str) -> bool {
     dot_inside || has_digit || word.contains("://") || word.contains(['@', '\\', '_'])
 }
 
-/// The first heading, without its symbols. Headings in code blocks do not count.
 pub fn title<L: AsRef<str>>(lines: impl IntoIterator<Item = L>) -> Option<String> {
     let mut code = CodeBlocks::default();
     lines.into_iter().find_map(|line| {
@@ -127,21 +119,24 @@ pub fn title<L: AsRef<str>>(lines: impl IntoIterator<Item = L>) -> Option<String
         if !matches!(parsed.block, Block::Heading(_)) {
             return None;
         }
-        let mut title = String::new();
-        let mut at = parsed.body;
-        for (range, style) in parsed.spans {
-            if style == Style::Symbol {
-                title += &line[at..range.start];
-                at = range.end;
-            }
-        }
-        title += &line[at..];
+        let title = without_symbols(line, &parsed);
         let title = title.trim();
         (!title.is_empty()).then(|| title.to_owned())
     })
 }
 
-/// The first words of a note, for one without a heading.
+fn without_symbols(line: &str, parsed: &Line) -> String {
+    let mut text = String::new();
+    let mut at = parsed.body;
+    for (range, style) in &parsed.spans {
+        if *style == Style::Symbol {
+            text += &line[at..range.start];
+            at = range.end;
+        }
+    }
+    text + &line[at..]
+}
+
 pub fn first_words<L: AsRef<str>>(lines: impl IntoIterator<Item = L>) -> Option<String> {
     const LONGEST: usize = 50;
     lines.into_iter().find_map(|line| {
@@ -160,27 +155,19 @@ pub fn first_words<L: AsRef<str>>(lines: impl IntoIterator<Item = L>) -> Option<
     })
 }
 
-/// The hashtags with their `#`, outside of code and links.
 pub fn tags(text: &str) -> Vec<Range<usize>> {
-    let mut code = CodeBlocks::default();
-    let mut tags = Vec::new();
-    let mut start = 0;
-    for line in text.split_inclusive('\n') {
-        if !code.contain(line) {
-            let in_line = tags_in_line(line, Line::parse(line).body);
-            tags.extend(in_line.map(|range| start + range.start..start + range.end));
-        }
-        start += line.len();
-    }
-    tags
+    lines_outside_code(text)
+        .flat_map(|(start, line)| {
+            let in_line = tags_in_line(line, block(line).1);
+            in_line.map(move |range| start + range.start..start + range.end)
+        })
+        .collect()
 }
 
-/// Hashtags match as a whole, ignoring capitals. This is the form that they are compared in.
 pub fn tag_id(name: &str) -> String {
     name.to_lowercase()
 }
 
-/// Whether `name` can follow a `#`.
 pub fn is_tag_name(name: &str) -> bool {
     !name.is_empty() && tag_length(name) == name.len()
 }
@@ -188,7 +175,7 @@ pub fn is_tag_name(name: &str) -> bool {
 fn tags_in_line(line: &str, body: usize) -> impl Iterator<Item = Range<usize>> {
     let mut at = body;
     std::iter::from_fn(move || {
-        while let Some(char) = line[at..].chars().next() {
+        while let Some(char) = char_at(line, at) {
             let start = at;
             at = match char {
                 '\\' => after_escape(line, at),
@@ -209,18 +196,15 @@ fn tags_in_line(line: &str, body: usize) -> impl Iterator<Item = Range<usize>> {
     })
 }
 
-/// In a word or an address such as example.com/#top, a `#` starts no hashtag.
 fn can_precede_tag(char: Option<char>) -> bool {
     char.is_none_or(|char| char.is_whitespace() || "(*_\"'\u{201c}\u{201e}\u{2018}".contains(char))
 }
 
-/// The length of the hashtag at the start of `text`, or 0. The first character is a letter.
 fn tag_length(text: &str) -> usize {
     if !text.starts_with(char::is_alphabetic) {
         return 0;
     }
     let belongs = |char: char| {
-        // Some programs write ü as u and a combining mark.
         let combines = ('\u{300}'..='\u{36f}').contains(&char);
         char.is_alphanumeric() || combines || char == '-' || char == '_'
     };
@@ -228,7 +212,6 @@ fn tag_length(text: &str) -> usize {
     text[..end].trim_end_matches(['-', '_']).len()
 }
 
-/// Skips `[[a link]]` and `[a link](address)`, or only the bracket if it is neither.
 fn after_link(line: &str, open: usize) -> usize {
     let rest = &line[open..];
     if rest.starts_with("[[") {
@@ -241,7 +224,6 @@ fn after_link(line: &str, open: usize) -> usize {
     address.unwrap_or(open + 1)
 }
 
-/// The code blocks between ``` or ~~~, as ranges of lines that include those two.
 pub fn code_blocks<L: AsRef<str>>(lines: impl IntoIterator<Item = L>) -> Vec<Range<usize>> {
     let mut code = CodeBlocks::default();
     let mut blocks: Vec<Range<usize>> = Vec::new();
@@ -257,41 +239,40 @@ pub fn code_blocks<L: AsRef<str>>(lines: impl IntoIterator<Item = L>) -> Vec<Ran
     blocks
 }
 
-/// Whether the line can start or end a code block.
 pub fn is_fence(line: &str) -> bool {
     let line = line.trim_start();
     line.starts_with("```") || line.starts_with("~~~")
 }
 
-/// Titles match as a whole, ignoring capitals.
 pub fn same_title(a: &str, b: &str) -> bool {
     title_id(a) == title_id(b)
 }
 
-/// The form in which titles are compared.
 pub fn title_id(title: &str) -> String {
     title.trim().to_lowercase()
 }
 
-/// The titles between `[[` and `]]`, outside of code.
 pub fn links(text: &str) -> Vec<Range<usize>> {
-    let mut code = CodeBlocks::default();
-    let mut links = Vec::new();
-    let mut start = 0;
-    for line in text.split_inclusive('\n') {
-        if !code.contain(line) {
-            let in_line = links_in_line(line);
-            links.extend(in_line.map(|range| start + range.start..start + range.end));
-        }
-        start += line.len();
-    }
-    links
+    lines_outside_code(text)
+        .flat_map(|(start, line)| {
+            links_in_line(line).map(move |range| start + range.start..start + range.end)
+        })
+        .collect()
 }
 
-/// What was typed of a link that is still open at the end of `line`.
+fn lines_outside_code(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut code = CodeBlocks::default();
+    let mut next = 0;
+    text.split_inclusive('\n').filter_map(move |line| {
+        let start = next;
+        next += line.len();
+        (!code.contain(line)).then_some((start, line))
+    })
+}
+
 pub fn open_link(line: &str) -> Option<&str> {
     let mut at = 0;
-    while let Some(char) = line[at..].chars().next() {
+    while let Some(char) = char_at(line, at) {
         at = match char {
             '\\' => after_escape(line, at),
             '`' => after_code(line, at),
@@ -311,7 +292,7 @@ pub fn open_link(line: &str) -> Option<&str> {
 fn links_in_line(line: &str) -> impl Iterator<Item = Range<usize>> {
     let mut at = 0;
     std::iter::from_fn(move || {
-        while let Some(char) = line[at..].chars().next() {
+        while let Some(char) = char_at(line, at) {
             at = match char {
                 '\\' => after_escape(line, at),
                 '`' => after_code(line, at),
@@ -322,7 +303,6 @@ fn links_in_line(line: &str) -> impl Iterator<Item = Range<usize>> {
                         return None;
                     };
                     let title = &line[start..start + length];
-                    // In [[a [[b]] only b is a title.
                     if title.contains('[') {
                         at += 1;
                         continue;
@@ -340,14 +320,12 @@ fn links_in_line(line: &str) -> impl Iterator<Item = Range<usize>> {
     })
 }
 
-/// Follows the code blocks between ``` or ~~~ from the first line of a note on.
 #[derive(Default)]
 struct CodeBlocks {
     open: Option<(char, usize)>,
 }
 
 impl CodeBlocks {
-    /// Whether the next line belongs to a code block. The lines around the code do too.
     fn contain(&mut self, line: &str) -> bool {
         let line = line.trim();
         let symbol = if line.starts_with('~') { '~' } else { '`' };
@@ -369,40 +347,59 @@ impl CodeBlocks {
 }
 
 fn block(line: &str) -> (Block, usize) {
-    let bytes = line.as_bytes();
-    let hashes = bytes.iter().take_while(|&&byte| byte == b'#').count();
-    if (1..=6).contains(&hashes) && bytes.get(hashes) == Some(&b' ') {
-        return (Block::Heading(hashes as u8), hashes + 1);
-    }
-    let start = line.len() - line.trim_start_matches([' ', '\t']).len();
-    let item = &line[start..];
-    let has_bullet = item.starts_with(['-', '*', '+']) && item[1..].starts_with(' ');
-    let brackets = if has_bullet { start + 2 } else { start };
-    let done = match line.get(brackets..brackets + 4) {
-        Some("[ ] ") => Some(false),
-        Some("[x] " | "[X] ") => Some(true),
-        _ => None,
-    };
-    if let Some(done) = done {
-        let state = brackets + 1;
-        return (Block::Task(Task { start, state, done }), brackets + 4);
-    }
-    if has_bullet {
-        return (Block::Item, start + 2);
-    }
-    let digits = item.bytes().take_while(u8::is_ascii_digit).count();
-    let after = &item[digits..];
-    if (1..=9).contains(&digits) && (after.starts_with(". ") || after.starts_with(") ")) {
-        return (Block::Item, start + digits + 2);
-    }
-    (Block::Text, 0)
+    heading(line)
+        .or_else(|| task(line))
+        .or_else(|| item(line))
+        .unwrap_or((Block::Text, 0))
 }
 
-/// Finds `**bold**` and `__bold__` outside of `code`.
+fn heading(line: &str) -> Option<(Block, usize)> {
+    let hashes = run(line, 0, '#');
+    let level = u8::try_from(hashes)
+        .ok()
+        .filter(|level| (1..=6).contains(level))?;
+    let has_space = line[hashes..].starts_with(' ');
+    has_space.then_some((Block::Heading(level), hashes + 1))
+}
+
+fn task(line: &str) -> Option<(Block, usize)> {
+    let start = indentation(line);
+    let brackets = after_bullet(line, start).unwrap_or(start);
+    let done = match line.get(brackets..brackets + 4)? {
+        "[ ] " => false,
+        "[x] " | "[X] " => true,
+        _ => return None,
+    };
+    let state = brackets + 1;
+    Some((Block::Task(Task { start, state, done }), brackets + 4))
+}
+
+fn item(line: &str) -> Option<(Block, usize)> {
+    let start = indentation(line);
+    let body = after_bullet(line, start).or_else(|| after_number(line, start))?;
+    Some((Block::Item, body))
+}
+
+fn indentation(line: &str) -> usize {
+    line.len() - line.trim_start_matches([' ', '\t']).len()
+}
+
+fn after_bullet(line: &str, start: usize) -> Option<usize> {
+    let rest = line[start..].strip_prefix(['-', '*', '+'])?;
+    rest.starts_with(' ').then_some(start + 2)
+}
+
+fn after_number(line: &str, start: usize) -> Option<usize> {
+    let digits = line[start..].bytes().take_while(u8::is_ascii_digit).count();
+    let end = start + digits;
+    let has_mark = line[end..].starts_with(". ") || line[end..].starts_with(") ");
+    ((1..=9).contains(&digits) && has_mark).then_some(end + 2)
+}
+
 fn bold(line: &str, body: usize) -> Vec<(Range<usize>, Style)> {
     let mut spans = Vec::new();
     let mut at = body;
-    while let Some(char) = line[at..].chars().next() {
+    while let Some(char) = char_at(line, at) {
         at = match char {
             '\\' => after_escape(line, at),
             '`' => after_code(line, at),
@@ -424,11 +421,9 @@ fn bold(line: &str, body: usize) -> Vec<(Range<usize>, Style)> {
     spans
 }
 
-/// Where the bold text that opens with `mark` at `open` closes again.
 fn closing(line: &str, open: usize, mark: &str) -> Option<usize> {
     let symbol = mark.chars().next()?;
     let start = open + mark.len();
-    // Names such as __init__ and snake__case are not bold inside a word.
     let in_word = |char: Option<char>| symbol == '_' && char.is_some_and(char::is_alphanumeric);
     if !line[open..].starts_with(mark)
         || line[start..].starts_with(char::is_whitespace)
@@ -437,7 +432,7 @@ fn closing(line: &str, open: usize, mark: &str) -> Option<usize> {
         return None;
     }
     let mut at = start;
-    while let Some(char) = line[at..].chars().next() {
+    while let Some(char) = char_at(line, at) {
         at = match char {
             '\\' => after_escape(line, at),
             '`' => after_code(line, at),
@@ -445,8 +440,7 @@ fn closing(line: &str, open: usize, mark: &str) -> Option<usize> {
                 let end = at + run(line, at, symbol);
                 let closes = end - at >= mark.len()
                     && !line[..at].ends_with(char::is_whitespace)
-                    && !in_word(line[end..].chars().next());
-                // The outer two of ***both*** belong to the bold text.
+                    && !in_word(char_at(line, end));
                 let close = end - mark.len();
                 if closes && close > start {
                     return Some(close);
@@ -459,16 +453,18 @@ fn closing(line: &str, open: usize, mark: &str) -> Option<usize> {
     None
 }
 
+fn char_at(line: &str, at: usize) -> Option<char> {
+    line[at..].chars().next()
+}
+
 fn after_escape(line: &str, at: usize) -> usize {
-    let escaped = line[at + 1..].chars().next();
-    at + 1 + escaped.map_or(0, char::len_utf8)
+    at + 1 + char_at(line, at + 1).map_or(0, char::len_utf8)
 }
 
 fn run(line: &str, at: usize, symbol: char) -> usize {
     line[at..].len() - line[at..].trim_start_matches(symbol).len()
 }
 
-/// Skips `code`, or only the backticks if nothing closes them.
 fn after_code(line: &str, open: usize) -> usize {
     let ticks = run(line, open, '`');
     let start = open + ticks;
@@ -514,6 +510,7 @@ mod tests {
         let parsed = Line::parse(line);
         (parsed.block, &line[parsed.body..])
     }
+
     fn bold_parts(line: &str) -> Vec<&str> {
         let spans = Line::parse(line).spans;
         let bold = spans.into_iter().filter(|(_, style)| *style == Style::Bold);
@@ -564,7 +561,6 @@ mod tests {
             let state = &line[task.state..=task.state];
             assert_eq!(state != " ", done);
         }
-        // While it is being typed it is still a list item.
         for line in ["- [ ]", "- [] a", "- [y] a", "- [ä] a", "- [ ]a"] {
             assert_eq!(block_and_body(line).0, Block::Item, "{line:?}");
         }
@@ -697,6 +693,32 @@ mod tests {
             "\\",
         ] {
             assert!(bold_parts(line).is_empty(), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn prose_leaves_out_escapes_and_open_links_but_not_open_code() {
+        for (line, expected) in [
+            (r"ein \*Stern\* hier", "ein   Stern   hier"),
+            ("offen `code", "offen  code"),
+            ("offen [Text", "offen [Text"),
+            ("zwei  Wörter\u{a0}main.rs", "zwei  Wörter\u{a0}       "),
+        ] {
+            assert_eq!(prose(line), expected);
+        }
+    }
+
+    #[test]
+    fn a_task_needs_its_whole_box() {
+        for text in ["[ ]", "[y] a", "[ü] a"] {
+            assert_eq!(block_and_body(text), (Block::Text, text));
+        }
+        for (line, body) in [
+            ("- [ ]", "[ ]"),
+            ("- [y] a", "[y] a"),
+            ("1. [ ] a", "[ ] a"),
+        ] {
+            assert_eq!(block_and_body(line), (Block::Item, body));
         }
     }
 }

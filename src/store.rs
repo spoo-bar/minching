@@ -20,14 +20,12 @@ pub enum LineEnding {
     CrLf,
 }
 
-/// What a file needs on save to look the way it was found. In memory lines always end in \n.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FileFormat {
     pub line_ending: LineEnding,
     pub byte_order_mark: bool,
 }
 
-/// Tells two contents of a file apart without keeping either in memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version(u64);
 
@@ -39,7 +37,6 @@ impl Version {
     }
 }
 
-/// What a file held when it was read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Contents {
     pub text: String,
@@ -52,14 +49,32 @@ pub struct OpenNote {
     pub path: PathBuf,
     pub text: String,
     pub format: FileFormat,
-    /// `None` when there was no file, so the first save must not replace one.
     pub version: Option<Version>,
-    /// A file that exists but cannot be read as UTF-8. It is left alone and a new name is used.
-    pub skipped: Option<PathBuf>,
+    pub unreadable: Option<PathBuf>,
 }
 
-/// Opens the note that was open last, or without it the one that changed last. A folder without
-/// notes gets a new one.
+impl OpenNote {
+    fn from_file(path: PathBuf, contents: Contents) -> Self {
+        Self {
+            path,
+            text: contents.text,
+            format: contents.format,
+            version: Some(contents.version),
+            unreadable: None,
+        }
+    }
+
+    fn without_file(path: PathBuf, text: String) -> Self {
+        Self {
+            path,
+            text,
+            format: FileFormat::default(),
+            version: None,
+            unreadable: None,
+        }
+    }
+}
+
 pub fn open_last_note(dir: &Path, last: Option<&str>) -> io::Result<OpenNote> {
     let last = last
         .map(|name| dir.join(name))
@@ -67,23 +82,15 @@ pub fn open_last_note(dir: &Path, last: Option<&str>) -> io::Result<OpenNote> {
     let Some(path) = last.or_else(|| newest_note(dir)) else {
         return open_note(dir);
     };
-    let Some(contents) = decode(read_patiently(&path).map_err(|error| naming(&path, error))?)
-    else {
-        let mut note = open_note(dir)?;
-        note.skipped.get_or_insert(path);
-        return Ok(note);
-    };
-    Ok(OpenNote {
-        path,
-        text: contents.text,
-        format: contents.format,
-        version: Some(contents.version),
-        skipped: None,
-    })
+    let bytes = read_patiently(&path).map_err(|error| naming(&path, &error))?;
+    if let Some(contents) = decode(bytes) {
+        return Ok(OpenNote::from_file(path, contents));
+    }
+    let mut note = open_note(dir)?;
+    note.unreadable.get_or_insert(path);
+    Ok(note)
 }
 
-/// How the rest of Minchu writes this path: a note in `dir` as a name in `dir`, however Windows
-/// spelled it, and any other file in full.
 pub fn resolve(dir: &Path, path: &Path) -> PathBuf {
     let real = fs::canonicalize(path).ok();
     let real_dir = fs::canonicalize(dir).ok();
@@ -98,41 +105,27 @@ pub fn resolve(dir: &Path, path: &Path) -> PathBuf {
 pub fn open_path(path: &Path) -> io::Result<OpenNote> {
     let contents = decode(read_patiently(path)?)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "it is not readable text"))?;
-    Ok(OpenNote {
-        path: path.to_owned(),
-        text: contents.text,
-        format: contents.format,
-        version: Some(contents.version),
-        skipped: None,
-    })
+    Ok(OpenNote::from_file(path.to_owned(), contents))
 }
 
-/// Makes a file for a new note with this title, and opens it.
 pub fn create(dir: &Path, title: &str) -> io::Result<OpenNote> {
     create_file(dir, title, &format!("# {title}\n"))
 }
 
-/// Makes a file for a new note that starts with a hashtag, and opens it.
 pub fn create_tagged(dir: &Path, tag: &str) -> io::Result<OpenNote> {
     create_file(dir, "New note", &format!("#{tag} "))
 }
 
 fn create_file(dir: &Path, name: &str, text: &str) -> io::Result<OpenNote> {
     let stem = stem_for(name).unwrap_or_else(|| "Note".into());
-    for path in numbered(dir, &stem) {
-        if Draft::write(&path, |file| file.write_all(text.as_bytes()))?.keep_existing()? {
-            return open_path(&path);
-        }
-    }
-    unreachable!("there is always another name")
+    let path = write_under_free_name(numbered(dir, &stem), text.as_bytes())?;
+    open_path(&path)
 }
 
 fn newest_note(dir: &Path) -> Option<PathBuf> {
-    let newest = notes(dir).ok()?.max_by_key(|note| {
-        let changed = note.metadata().and_then(|metadata| metadata.modified());
-        changed.ok()
-    });
-    newest.map(|note| note.path())
+    let modified = |note: &fs::DirEntry| note.metadata()?.modified();
+    let newest = notes(dir).ok()?.max_by_key(|note| modified(note).ok())?;
+    Some(newest.path())
 }
 
 pub(crate) fn notes(dir: &Path) -> io::Result<impl Iterator<Item = fs::DirEntry>> {
@@ -140,7 +133,6 @@ pub(crate) fn notes(dir: &Path) -> io::Result<impl Iterator<Item = fs::DirEntry>
         let path = entry.path();
         path.extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
-            // Asking the file itself takes a while for thousands of notes.
             && entry
                 .file_type()
                 .is_ok_and(|kind| kind.is_file() || kind.is_symlink() && path.is_file())
@@ -148,57 +140,36 @@ pub(crate) fn notes(dir: &Path) -> io::Result<impl Iterator<Item = fs::DirEntry>
     Ok(fs::read_dir(dir)?.filter_map(Result::ok).filter(is_note))
 }
 
-fn naming(path: &Path, error: io::Error) -> io::Error {
+fn naming(path: &Path, error: &io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
-/// Opens the note in `dir`. A note that does not exist yet opens empty and creates no file.
-///
-/// Fails when the note exists but cannot be read now, for example because another program locks
-/// it. Opening a different note instead would hide what is typed there from the next launch.
 pub fn open_note(dir: &Path) -> io::Result<OpenNote> {
-    let mut skipped = None;
-    for path in names(dir) {
+    let mut unreadable = None;
+    let note = first_success(numbered(dir, "Note"), |path| {
         let contents = match read_patiently(&path) {
             Ok(bytes) => decode(bytes),
             Err(error) if is_missing(&error) => {
-                return Ok(OpenNote {
-                    path,
-                    text: String::new(),
-                    format: FileFormat::default(),
-                    version: None,
-                    skipped,
-                });
+                return Ok(Some(OpenNote::without_file(path, String::new())));
             }
             Err(_) if path.is_dir() => None,
-            Err(error) => return Err(naming(&path, error)),
+            Err(error) => return Err(naming(&path, &error)),
         };
         if let Some(contents) = contents {
-            return Ok(OpenNote {
-                path,
-                text: contents.text,
-                format: contents.format,
-                version: Some(contents.version),
-                skipped,
-            });
+            return Ok(Some(OpenNote::from_file(path, contents)));
         }
-        skipped.get_or_insert(path);
-    }
-    unreachable!("there is always another name")
+        unreadable.get_or_insert(path);
+        Ok(None)
+    })?;
+    Ok(OpenNote { unreadable, ..note })
 }
 
-/// Reads the note again. `None` when it is missing or not readable as UTF-8.
 pub fn read_note(path: &Path) -> io::Result<Option<Contents>> {
     match fs::read(path) {
         Ok(bytes) => Ok(decode(bytes)),
         Err(error) if is_missing(&error) => Ok(None),
         Err(error) => Err(error),
     }
-}
-
-/// Note.md, Note 2.md, Note 3.md and so on.
-fn names(dir: &Path) -> impl Iterator<Item = PathBuf> {
-    numbered(dir, "Note")
 }
 
 fn numbered(dir: &Path, stem: &str) -> impl Iterator<Item = PathBuf> {
@@ -208,7 +179,6 @@ fn numbered(dir: &Path, stem: &str) -> impl Iterator<Item = PathBuf> {
         .map(move |name| dir.join(name))
 }
 
-/// For Note.md: Note (other version).md, Note (other version 2).md and so on.
 fn copy_names(path: &Path) -> impl Iterator<Item = PathBuf> {
     let stem = path.file_stem().unwrap_or_default().to_owned();
     let numbers = std::iter::once(String::new()).chain((2u64..).map(|number| format!(" {number}")));
@@ -219,7 +189,25 @@ fn copy_names(path: &Path) -> impl Iterator<Item = PathBuf> {
     })
 }
 
-/// Waits up to a second for a file that another program holds for a moment.
+fn first_success<T>(
+    mut names: impl Iterator<Item = PathBuf>,
+    mut attempt: impl FnMut(PathBuf) -> io::Result<Option<T>>,
+) -> io::Result<T> {
+    names
+        .find_map(|name| attempt(name).transpose())
+        .expect("there is always another name")
+}
+
+fn write_under_free_name(
+    names: impl Iterator<Item = PathBuf>,
+    bytes: &[u8],
+) -> io::Result<PathBuf> {
+    first_success(names, |path| {
+        let is_free = Draft::write(&path, |file| file.write_all(bytes))?.keep_existing()?;
+        Ok(is_free.then_some(path))
+    })
+}
+
 pub(crate) fn read_patiently(path: &Path) -> io::Result<Vec<u8>> {
     for _ in 0..20 {
         match fs::read(path) {
@@ -243,39 +231,27 @@ pub(crate) fn is_missing(error: &io::Error) -> bool {
 pub struct Saved {
     pub path: PathBuf,
     pub version: Version,
-    /// Where the versions went that another program had saved in the meantime.
     pub copies: Vec<PathBuf>,
 }
 
-/// Saves a new note at `path`, or under the first free name like it. A file can turn up after the
-/// note was opened, for example when a USB drive is plugged in.
 pub fn save_new(path: &Path, text: &Rope, format: FileFormat) -> io::Result<Saved> {
     let bytes = encode(text, format)?;
     let (Some(dir), Some(stem)) = (path.parent(), path.file_stem()) else {
         return Err(io::ErrorKind::InvalidInput.into());
     };
-    for path in numbered(dir, &stem.to_string_lossy()) {
-        if Draft::write(&path, |file| file.write_all(&bytes))?.keep_existing()? {
-            return Ok(Saved {
-                path,
-                version: Version::of(&bytes),
-                copies: Vec::new(),
-            });
-        }
-    }
-    unreachable!("there is always another name")
+    let path = write_under_free_name(numbered(dir, &stem.to_string_lossy()), &bytes)?;
+    Ok(Saved {
+        path,
+        version: Version::of(&bytes),
+        copies: Vec::new(),
+    })
 }
 
-/// Replaces `path` in one step: after a crash or power cut it holds the old or the new text.
-///
-/// `known` is the version that `text` is based on. If the file holds anything else by now,
-/// another program changed it, and that version is copied beside it first.
 pub fn save(path: &Path, text: &Rope, format: FileFormat, mut known: Version) -> io::Result<Saved> {
     let bytes = encode(text, format)?;
     let version = Version::of(&bytes);
     let draft = Draft::write(path, |file| file.write_all(&bytes))?;
     let mut copies = Vec::new();
-    // Read as late as possible, and again after a copy, because writing one takes a while.
     while let Some(theirs) = read_if_there(path)? {
         let found = Version::of(&theirs);
         if found == known || found == version {
@@ -292,34 +268,21 @@ pub fn save(path: &Path, text: &Rope, format: FileFormat, mut known: Version) ->
     })
 }
 
-/// Opens the daily note of a day. Without one, a new note with this title opens, and there is no
-/// file until something is typed.
 pub fn open_day(dir: &Path, day: Date, title: &str) -> io::Result<OpenNote> {
     let path = dir.join(format!("{}.md", day.file_stem()));
     match open_path(&path) {
-        Err(error) if is_missing(&error) => Ok(OpenNote {
-            path,
-            text: format!("# {title}\n"),
-            format: FileFormat::default(),
-            version: None,
-            skipped: None,
-        }),
+        Err(error) if is_missing(&error) => {
+            Ok(OpenNote::without_file(path, format!("# {title}\n")))
+        }
         result => result,
     }
 }
 
-/// A quick note that is still empty and has no file.
 pub fn quick_note(dir: &Path) -> OpenNote {
-    OpenNote {
-        path: dir.join(format!("{QUICK_NOTE}.md")),
-        text: String::new(),
-        format: FileFormat::default(),
-        version: None,
-        skipped: None,
-    }
+    let path = dir.join(format!("{QUICK_NOTE}.md"));
+    OpenNote::without_file(path, String::new())
 }
 
-/// Whether the file still has the name that every quick note starts with.
 pub fn is_unnamed_quick_note(path: &Path) -> bool {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     stem.strip_prefix(QUICK_NOTE).is_some_and(|number| {
@@ -328,8 +291,6 @@ pub fn is_unnamed_quick_note(path: &Path) -> bool {
     })
 }
 
-/// Names the file after `title`, and returns its new path. A number tells it from other notes
-/// with that title. A daily note keeps its name, because that is its day.
 pub fn rename(path: &Path, title: &str) -> io::Result<PathBuf> {
     if Date::of_daily_note(path).is_some() {
         return Ok(path.to_owned());
@@ -337,52 +298,42 @@ pub fn rename(path: &Path, title: &str) -> io::Result<PathBuf> {
     let (Some(dir), Some(stem)) = (path.parent(), stem_for(title)) else {
         return Ok(path.to_owned());
     };
-    for name in numbered(dir, &stem) {
-        if name == path {
-            return Ok(name);
-        }
-        match move_into_place(path, &name, Existing::Keep) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            result => return result.map(|()| name),
-        }
-    }
-    unreachable!("there is always another name")
+    first_success(numbered(dir, &stem), |name| {
+        let is_named = name == path || move_unless_taken(path, &name)?;
+        Ok(is_named.then_some(name))
+    })
 }
 
-/// What Windows accepts of `title` as a file name. `None` if nothing is left.
 fn stem_for(title: &str) -> Option<String> {
     const LONGEST: usize = 100;
-    const DEVICES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
     let allowed = title.replace(
         |char: char| char.is_control() || r#"<>:"/\|?*"#.contains(char),
         " ",
     );
-    let words = Vec::from_iter(allowed.split_whitespace()).join(" ");
+    let words = allowed.split_whitespace().collect::<Vec<_>>().join(" ");
     let cut: String = words
         .trim_start_matches('.')
         .chars()
         .take(LONGEST)
         .collect();
     let stem = cut.trim_matches([' ', '.']);
-    let device = stem
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim_end()
-        .to_uppercase();
-    let port = device
-        .strip_prefix("COM")
-        .or_else(|| device.strip_prefix("LPT"));
-    let reserved =
-        DEVICES.contains(&device.as_str()) || port.is_some_and(|port| port.chars().count() == 1);
     match stem {
         "" => None,
-        _ if reserved => Some(format!("_{stem}")),
+        _ if is_reserved_device_name(stem) => Some(format!("_{stem}")),
         _ => Some(stem.to_owned()),
     }
 }
 
-/// The first heading, or without one the file name.
+fn is_reserved_device_name(stem: &str) -> bool {
+    let name = stem.split('.').next().unwrap_or_default();
+    let name = name.trim_end().to_uppercase();
+    let port = name
+        .strip_prefix("COM")
+        .or_else(|| name.strip_prefix("LPT"));
+    matches!(name.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || port.is_some_and(|port| port.chars().count() == 1)
+}
+
 pub fn title<L: AsRef<str>>(path: &Path, lines: impl IntoIterator<Item = L>) -> String {
     markdown::title(lines).unwrap_or_else(|| {
         path.file_stem()
@@ -392,8 +343,6 @@ pub fn title<L: AsRef<str>>(path: &Path, lines: impl IntoIterator<Item = L>) -> 
     })
 }
 
-/// Changes `[[old]]` to `[[new]]` in every note beside `renamed`. Does nothing while another
-/// note still has the old title, because the links may mean that one.
 pub fn update_links(renamed: &Path, old: &str, new: &str) -> io::Result<()> {
     let Some(dir) = renamed.parent() else {
         return Ok(());
@@ -417,7 +366,6 @@ pub fn update_links(renamed: &Path, old: &str, new: &str) -> io::Result<()> {
             linking.push(path);
         }
     }
-    // One note that cannot be written must not keep the others from being updated.
     let mut result = Ok(());
     for path in linking {
         result = result.and(rewrite_links(&path, old, new));
@@ -433,7 +381,6 @@ fn rewrite_links(path: &Path, old: &str, new: &str) -> io::Result<()> {
             return Ok(());
         };
         let draft = Draft::write(path, |file| file.write_all(text.as_bytes()))?;
-        // Another program may have saved the note in the meantime.
         if read_patiently(path)? == bytes {
             return draft.replace_existing();
         }
@@ -456,16 +403,12 @@ fn replace_links(text: &str, old: &str, new: &str) -> Option<String> {
     Some(replaced + &text[at..])
 }
 
-/// A retried save finds the copy that the failed one made, instead of making another.
 fn save_copy(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
-    for copy in copy_names(path) {
-        if Draft::write(&copy, |file| file.write_all(bytes))?.keep_existing()?
-            || fs::read(&copy).is_ok_and(|existing| existing == bytes)
-        {
-            return Ok(copy);
-        }
-    }
-    unreachable!("there is always another name")
+    first_success(copy_names(path), |copy| {
+        let is_there = Draft::write(&copy, |file| file.write_all(bytes))?.keep_existing()?
+            || fs::read(&copy).is_ok_and(|existing| existing == bytes);
+        Ok(is_there.then_some(copy))
+    })
 }
 
 fn read_if_there(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -532,8 +475,6 @@ fn parse(contents: &str) -> (String, FileFormat) {
     (text.replace("\r\n", "\n").replace('\r', "\n"), format)
 }
 
-/// Writes a file beside `path` and moves it into place once it is complete and on the disk. On
-/// failure `path` is untouched.
 pub(crate) fn replace_file(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
@@ -547,7 +488,6 @@ enum Existing {
     Keep,
 }
 
-/// A complete file beside its target, on the disk but not yet in place. Dropping it removes it.
 struct Draft {
     temp: PathBuf,
     target: PathBuf,
@@ -558,7 +498,6 @@ impl Draft {
         path: &Path,
         write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
     ) -> io::Result<Self> {
-        // A link stays a link: its target is what gets replaced.
         let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
         if let Some(dir) = target.parent() {
             fs::create_dir_all(dir)?;
@@ -576,18 +515,13 @@ impl Draft {
         move_into_place(&self.temp, &self.target, Existing::Replace)
     }
 
-    /// Returns `false` if a file was in the way and had to be kept.
     fn keep_existing(self) -> io::Result<bool> {
-        match move_into_place(&self.temp, &self.target, Existing::Keep) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-            result => result.map(|()| true),
-        }
+        move_unless_taken(&self.temp, &self.target)
     }
 }
 
 impl Drop for Draft {
     fn drop(&mut self) {
-        // It is gone already once it has been moved into place.
         let _ = fs::remove_file(&self.temp);
     }
 }
@@ -601,7 +535,14 @@ fn write_to_disk(
     file.into_inner()?.sync_all()
 }
 
-/// Unlike `std::fs::rename`, this returns only once the move itself is on the disk.
+fn move_unless_taken(from: &Path, to: &Path) -> io::Result<bool> {
+    match move_into_place(from, to, Existing::Keep) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(windows)]
 fn move_into_place(from: &Path, to: &Path, existing: Existing) -> io::Result<()> {
     use windows::Win32::Storage::FileSystem::{
@@ -633,7 +574,6 @@ fn move_into_place(from: &Path, to: &Path, existing: Existing) -> io::Result<()>
 fn move_into_place(from: &Path, to: &Path, existing: Existing) -> io::Result<()> {
     match existing {
         Existing::Replace => fs::rename(from, to),
-        // Unlike a rename, a link never replaces a file.
         Existing::Keep => fs::hard_link(from, to).and_then(|()| fs::remove_file(from)),
     }
 }
@@ -648,11 +588,11 @@ mod tests {
         byte_order_mark: false,
     };
 
-    /// Saves text that is based on what the file holds now.
     fn save_over(path: &Path, text: &str, format: FileFormat) -> io::Result<Saved> {
         let known = Version::of(&fs::read(path).unwrap_or_default());
         save(path, &Rope::from_str(text), format, known)
     }
+
     fn read(path: &Path) -> String {
         fs::read_to_string(path).unwrap()
     }
@@ -674,7 +614,7 @@ mod tests {
         assert_eq!(note.path, dir.join("Note.md"));
         assert_eq!(note.text, "");
         assert_eq!(note.format, FileFormat::default());
-        assert_eq!(note.skipped, None);
+        assert_eq!(note.unreadable, None);
         assert!(!dir.exists());
     }
 
@@ -743,7 +683,7 @@ mod tests {
         let note = open_note(dir.path()).unwrap();
         assert_eq!(note.path, dir.path().join("Note 3.md"));
         assert_eq!(note.text, "");
-        assert_eq!(note.skipped, Some(dir.path().join("Note.md")));
+        assert_eq!(note.unreadable, Some(dir.path().join("Note.md")));
 
         fs::write(dir.path().join("Note 3.md"), "found").unwrap();
         assert_eq!(open_note(dir.path()).unwrap().text, "found");
@@ -822,7 +762,6 @@ mod tests {
         let path = dir.path().join(NOTE_NAME);
         fs::write(&path, "both").unwrap();
         let known = open_note(dir.path()).unwrap().version.unwrap();
-        // Not UTF-8, so only an exact copy of the bytes keeps it.
         fs::write(&path, b"theirs \xff").unwrap();
 
         let ours = Rope::from_str("ours");
@@ -984,7 +923,7 @@ mod tests {
 
         fs::write(dir.path().join("a.md"), b"\xff").unwrap();
         let note = open(Some("a.md"));
-        assert_eq!(note.skipped, Some(dir.path().join("a.md")));
+        assert_eq!(note.unreadable, Some(dir.path().join("a.md")));
         assert_eq!(note.version, None);
     }
 
@@ -1030,5 +969,26 @@ mod tests {
         assert!(open_note(dir.path()).is_err());
         drop(lock);
         assert_eq!(open_note(dir.path()).unwrap().text, "locked");
+    }
+
+    #[test]
+    fn a_tagged_note_starts_with_its_hashtag() {
+        let dir = tempdir().unwrap();
+        for name in ["New note.md", "New note 2.md"] {
+            let note = create_tagged(dir.path(), "baking").unwrap();
+            assert_eq!(note.path, dir.path().join(name));
+            assert_eq!(note.text, "#baking ");
+            assert!(note.version.is_some());
+        }
+    }
+
+    #[test]
+    fn a_folder_that_is_none_is_an_error() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("file");
+        fs::write(&file, "").unwrap();
+        assert!(create(&file, "Title").is_err());
+        assert!(save_new(&file.join(NOTE_NAME), &Rope::new(), FileFormat::default()).is_err());
+        assert!(rename(&file.join(NOTE_NAME), "Title").is_err());
     }
 }

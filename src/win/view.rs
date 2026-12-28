@@ -1,9 +1,3 @@
-//! Where the text sits in the window: paragraph layouts, the scroll position, and conversions
-//! between char offsets and points. Lengths are DIPs.
-//!
-//! Only paragraphs near the visible part are ever laid out, so nothing here may depend on the
-//! height of the whole note.
-
 use super::paragraph::{Face, Paragraph};
 use super::search::{ROW_LINE, ROW_PADDING};
 use crate::document::{Change, Document};
@@ -20,18 +14,14 @@ use windows_text::{
 };
 
 pub const LINE_HEIGHT: f32 = 30.0;
+pub const FOOTER_MARGIN: f32 = 28.0;
+pub const FOOTER_HEIGHT: f32 = 20.0;
 const CARET_WIDTH: f32 = 2.0;
-/// Fluent's typeface, which comes with Windows 11, and what to use where it is missing.
 const FAMILIES: [&str; 2] = ["Segoe UI Variable Text", "Segoe UI"];
-/// The caret line stays at least this far from the top and bottom edge, clear of the chrome.
 const CARET_MARGIN: f32 = 60.0;
-/// Room left of the column that the longest heading marks need. More of it changes nothing.
 const WIDEST_MARGIN: f32 = 100.0;
-/// How far a selected line end reaches past the text, so that selected empty lines show.
 const NEWLINE_WIDTH: f32 = 6.0;
-/// Beyond either end of any visual line.
 const FAR_AWAY: f32 = 1e6;
-/// Paragraphs kept laid out on either side of the visible ones.
 const KEPT_PARAGRAPHS: usize = 50;
 
 #[derive(Clone)]
@@ -61,7 +51,6 @@ impl Fonts {
         let em = f32::from(metrics.design_units_per_em);
         let ascent = f32::from(metrics.ascent) / em;
         let descent = f32::from(metrics.descent) / em;
-        // CSS centres the text in the line height, DirectWrite wants the baseline.
         let baseline =
             |size: f32, height: f32| (height - (ascent + descent) * size) / 2.0 + ascent * size;
         let format = |size: f32, height: f32| {
@@ -88,46 +77,46 @@ impl Fonts {
             row: one_line(18.0, ROW_LINE),
             excerpt: one_line(14.0, ROW_LINE),
             date: one_line(14.0, ROW_LINE),
-            footer: one_line(14.0, 20.0),
+            footer: one_line(14.0, FOOTER_HEIGHT),
         })
     }
 }
 
-/// A place in the note: `y` below the top of paragraph `line`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
 struct Spot {
     line: usize,
     y: f32,
 }
 
-/// At a soft wrap the same offset is the end of one visual line and the start of the next.
-/// `upstream` means the end of the first one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Caret {
     pub at: usize,
     pub upstream: bool,
 }
 
+impl Caret {
+    pub fn downstream(at: usize) -> Self {
+        Self {
+            at,
+            upstream: false,
+        }
+    }
+}
+
 pub struct Hit {
     pub chars: Range<usize>,
-    /// The point lies on the character, not only near it.
     pub inside: bool,
     pub caret: Caret,
 }
 
 pub struct View {
     fonts: Fonts,
-    /// Shows a search instead of a note, so without Markdown.
     is_query: bool,
-    /// In the small window of a quick note.
     is_quick: bool,
-    /// The lines in code blocks, which show no Markdown.
     code: Vec<Range<usize>>,
     size: Vector2,
     scale: f32,
     paragraphs: HashMap<usize, Paragraph>,
-    /// What is drawn at the top margin. Never a position from the start of the note, because
-    /// that would need the height of everything above.
     scroll: Spot,
 }
 
@@ -152,7 +141,6 @@ impl View {
         }
     }
 
-    /// For the query of a search, in the same place as the note.
     pub fn for_query(&self) -> Self {
         Self {
             is_query: true,
@@ -175,13 +163,15 @@ impl View {
     pub fn fonts(&self) -> &Fonts {
         &self.fonts
     }
+
     pub fn size(&self) -> Vector2 {
         self.size
     }
+
     pub fn scale(&self) -> f32 {
         self.scale
     }
-    /// Rounds to a whole number of physical pixels.
+
     pub fn snap(&self, dips: f32) -> f32 {
         (dips * self.scale).round() / self.scale
     }
@@ -189,6 +179,7 @@ impl View {
     fn narrow(&self) -> bool {
         self.size.x < 700.0
     }
+
     fn top(&self) -> f32 {
         if self.is_quick {
             36.0
@@ -198,6 +189,7 @@ impl View {
             104.0
         }
     }
+
     fn column(&self) -> f32 {
         if self.narrow() {
             (self.size.x - 2.0 * 32.0).max(1.0)
@@ -205,10 +197,11 @@ impl View {
             620.0
         }
     }
+
     fn left(&self) -> f32 {
         self.snap((self.size.x - self.column()) / 2.0)
     }
-    /// What heading marks may use left of the column. In a narrow window they stay in it.
+
     fn margin(&self) -> f32 {
         if self.narrow() {
             0.0
@@ -216,6 +209,7 @@ impl View {
             self.left().min(WIDEST_MARGIN)
         }
     }
+
     pub fn text_area(&self) -> Rect {
         Rect::from_xywh(self.left(), self.top(), self.column(), self.size.y)
     }
@@ -235,18 +229,15 @@ impl View {
         })
     }
 
-    /// Finds the code blocks of a note that is shown for the first time.
     pub fn note_opened(&mut self, text: &Rope) {
         self.code = markdown::code_blocks(text.lines().map(Cow::<str>::from));
         self.paragraphs.clear();
     }
 
-    /// Whether `line` belongs to a code block.
     pub fn is_code(&self, line: usize) -> bool {
         self.code.iter().any(|block| block.contains(&line))
     }
 
-    /// Drops the layouts that `change` made wrong and renumbers those after it.
     pub fn text_changed(&mut self, before: &Rope, after: &Rope, change: Change) {
         let first = before.char_to_line(change.start);
         let old_last = before.char_to_line(change.old_end);
@@ -274,7 +265,6 @@ impl View {
         }
     }
 
-    /// Finds the code blocks again if an edited line started or ended one, or could now.
     fn update_code(
         &mut self,
         before: &Rope,
@@ -294,8 +284,6 @@ impl View {
             }
             return;
         }
-        // The blocks are the same, but lines may have moved. The first and last line of a block
-        // did not change, except that an open block ends with the note.
         for block in &mut self.code {
             if block.start > old_last {
                 block.start = block.start - old_last + new_last;
@@ -306,7 +294,6 @@ impl View {
         }
     }
 
-    /// The spot `by` below `from`, or the start or end of the note if that comes first.
     fn walk(&mut self, doc: &Document, from: Spot, by: f32) -> Spot {
         let last = doc.text().len_lines() - 1;
         let Spot { mut line, y } = from;
@@ -331,7 +318,6 @@ impl View {
         }
     }
 
-    /// The top left of a caret, relative to its paragraph.
     fn locate(&mut self, doc: &Document, caret: Caret) -> (Spot, f32) {
         let text = doc.text();
         let line = text.char_to_line(caret.at);
@@ -362,7 +348,6 @@ impl View {
         self.hit_spot(doc, spot, point.x - self.left())
     }
 
-    /// The line whose checkbox is at `point`.
     pub fn checkbox_at(&mut self, doc: &Document, point: Vector2) -> Option<usize> {
         let spot = self.walk(doc, self.scroll, point.y - self.top());
         let x = point.x - self.left();
@@ -375,7 +360,6 @@ impl View {
         self.locate(doc, caret).1
     }
 
-    /// The caret `by` below another one, near `x`.
     pub fn caret_below(&mut self, doc: &Document, caret: Caret, by: f32, x: f32) -> Caret {
         let (mut spot, _) = self.locate(doc, caret);
         spot.y += self.paragraph(doc, spot.line).line_height / 2.0;
@@ -383,7 +367,6 @@ impl View {
         self.hit_spot(doc, spot, x).caret
     }
 
-    /// The caret one visual line up or down, near `x`. Lines differ in height.
     pub fn caret_in_next_line(
         &mut self,
         doc: &Document,
@@ -396,9 +379,9 @@ impl View {
         let paragraph = self.paragraph(doc, from.line);
         let middle = from.y + paragraph.line_height / 2.0;
         let within = if down {
-            paragraph.line_below(from.y)
+            paragraph.y_of_line_below(from.y)
         } else {
-            paragraph.line_above(from.y)
+            paragraph.y_of_line_above(from.y)
         };
         let spot = match within {
             Some(y) => Spot { y, ..from },
@@ -423,7 +406,6 @@ impl View {
             .caret
     }
 
-    /// How far PageUp and PageDown go: a window of text, less one line for orientation.
     pub fn page(&self) -> f32 {
         let lines = ((self.size.y - 2.0 * CARET_MARGIN) / LINE_HEIGHT).floor() - 1.0;
         lines.max(1.0) * LINE_HEIGHT
@@ -442,7 +424,6 @@ impl View {
         self.scroll = if scroll > furthest { furthest } else { scroll };
     }
 
-    /// Scrolls just enough to bring the caret into view. Returns whether that moved the text.
     pub fn reveal(&mut self, doc: &Document, caret: Caret) -> bool {
         let (spot, _) = self.locate(doc, caret);
         let room_above = self.top() - CARET_MARGIN;
@@ -462,7 +443,6 @@ impl View {
         self.scroll != before
     }
 
-    /// Whether both ends of `range` lie in paragraphs that are at least partly visible.
     pub fn reaches(&mut self, doc: &Document, range: &Range<usize>) -> bool {
         let first = doc.text().char_to_line(range.start);
         let last = doc.text().char_to_line(range.end);
@@ -476,7 +456,6 @@ impl View {
         visible.into_iter().map(|(line, _)| line).collect()
     }
 
-    /// The visible paragraphs with the y at which each starts.
     fn visible(&mut self, doc: &Document) -> Vec<(usize, f32)> {
         let mut line = self.scroll.line;
         let mut top = self.top() - self.scroll.y;
@@ -491,6 +470,13 @@ impl View {
             line += 1;
         }
         visible
+    }
+
+    fn top_of(&mut self, doc: &Document, line: usize) -> Option<f32> {
+        let mut visible = self.visible(doc).into_iter();
+        visible
+            .find(|(number, _)| *number == line)
+            .map(|(_, top)| top)
     }
 
     pub fn draw_text(&mut self, doc: &Document, mut draw: impl FnMut(Vector2, &Paragraph)) {
@@ -509,7 +495,6 @@ impl View {
         }
     }
 
-    /// The parts of `range` in visible paragraphs, one or more rectangles per visual line.
     pub fn range_rects(&mut self, doc: &Document, range: &Range<usize>) -> Vec<Rect> {
         let text = doc.text();
         let left = self.left();
@@ -537,7 +522,6 @@ impl View {
         rects
     }
 
-    /// Where the errors of some visible lines are, given as bytes in each line.
     pub fn error_rects(
         &mut self,
         doc: &Document,
@@ -560,13 +544,9 @@ impl View {
         rects
     }
 
-    /// The caret, centred in its line and between the characters. `None` when out of sight.
     pub fn caret_rect(&mut self, doc: &Document, caret: Caret) -> Option<Rect> {
         let (spot, x) = self.locate(doc, caret);
-        let (_, top) = self
-            .visible(doc)
-            .into_iter()
-            .find(|(line, _)| *line == spot.line)?;
+        let top = self.top_of(doc, spot.line)?;
         let paragraph = self.paragraph(doc, spot.line);
         let (line_height, height) = (paragraph.line_height, paragraph.caret_height);
         let left = self.snap(self.left() + x - CARET_WIDTH / 2.0);
@@ -576,7 +556,6 @@ impl View {
         (rect.bottom > 0.0 && rect.top < self.size.y).then_some(rect)
     }
 
-    /// Where the rows of a search go: below the query, down to the footer.
     pub fn rows_area(&mut self, doc: &Document) -> Rect {
         let top = self.top() + self.paragraph(doc, 0).height + 26.0;
         Rect::new(
@@ -587,13 +566,10 @@ impl View {
         )
     }
 
-    /// Where text that follows the caret goes: its top left, the room up to the end of the
-    /// column, and its font. `None` when out of sight.
     pub fn after_caret(&mut self, doc: &Document, caret: Caret) -> Option<(Rect, TextFormat)> {
         const CARET_ROOM: f32 = 2.0;
         let (spot, x) = self.locate(doc, caret);
-        let mut visible = self.visible(doc).into_iter();
-        let (_, top) = visible.find(|(line, _)| *line == spot.line)?;
+        let top = self.top_of(doc, spot.line)?;
         let line = String::from(doc.text().slice(doc.line_range(spot.line)));
         let face = match markdown::Line::parse(&line).block {
             markdown::Block::Heading(1) => &self.fonts.title,
@@ -616,10 +592,14 @@ impl View {
         Some((area, format))
     }
 
+    pub fn footer_top(&self) -> f32 {
+        self.size.y - 40.0
+    }
+
     pub fn footer_label(&self, label: &str) -> Rect {
-        let room = (self.size.x - 2.0 * 28.0).max(1.0);
-        let layout = TextLayout::new(label, &self.fonts.footer, room, 20.0);
+        let room = (self.size.x - 2.0 * FOOTER_MARGIN).max(1.0);
+        let layout = TextLayout::new(label, &self.fonts.footer, room, FOOTER_HEIGHT);
         let width = layout.metrics().width.min(room);
-        Rect::from_xywh(28.0, self.size.y - 40.0, width, 20.0)
+        Rect::from_xywh(FOOTER_MARGIN, self.footer_top(), width, FOOTER_HEIGHT)
     }
 }

@@ -1,5 +1,3 @@
-# The spell check of a note that mixes German and English. Windows takes about 12 minutes to install
-# the German dictionary, so this runs only when something that the test depends on changes.
 name: Languages
 
 on:

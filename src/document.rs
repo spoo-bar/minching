@@ -1,5 +1,3 @@
-//! The note's text, selection and undo history. Every offset is a char index into the rope.
-
 use crate::markdown::{Block, Line};
 use ropey::Rope;
 use std::borrow::Cow;
@@ -19,15 +17,16 @@ impl Selection {
             head: at,
         }
     }
+
     pub fn range(self) -> Range<usize> {
         self.anchor.min(self.head)..self.anchor.max(self.head)
     }
+
     pub fn is_empty(self) -> bool {
         self.anchor == self.head
     }
 }
 
-/// What an edit replaced: `start..old_end` became `start..new_end`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Change {
     pub start: usize,
@@ -35,18 +34,23 @@ pub struct Change {
     pub new_end: usize,
 }
 
-/// Decides which consecutive edits undo as one step.
+impl Change {
+    pub fn of_everything(before: &Rope, after: &Rope) -> Self {
+        Self {
+            start: 0,
+            old_end: before.len_chars(),
+            new_end: after.len_chars(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditKind {
-    /// A typed character. Joins the typing run it continues, one word at a time.
     Typing,
-    /// Backspace or Delete. Joins an adjacent deletion.
     Deleting,
-    /// Paste, cut, newline and everything else. Always its own step.
     Discrete,
 }
 
-/// Undo steps are rope snapshots, which share memory and cost O(1) to take.
 pub struct Document {
     text: Rope,
     selection: Selection,
@@ -57,16 +61,12 @@ pub struct Document {
 }
 
 struct Checkbox {
-    /// The symbols that it is drawn for, up to the body of the item.
     chars: Range<usize>,
-    /// The character between the brackets.
     state: usize,
     done: bool,
 }
 
 struct Step {
-    /// The text on the other side of the step: the older one while the step can be undone, the
-    /// newer one while it can be redone.
     text: Rope,
     before: Selection,
     after: Selection,
@@ -89,13 +89,15 @@ impl Document {
             group: None,
         }
     }
+
     pub fn text(&self) -> &Rope {
         &self.text
     }
+
     pub fn selection(&self) -> Selection {
         self.selection
     }
-    /// Clamps to the text and ends the current typing run.
+
     pub fn set_selection(&mut self, selection: Selection) {
         let len = self.text.len_chars();
         let selection = Selection {
@@ -107,7 +109,7 @@ impl Document {
             self.run = Run::Ended;
         }
     }
-    /// Replaces `range` and leaves the caret after the inserted text.
+
     pub fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Change {
         let change = Change {
             start: range.start,
@@ -139,13 +141,14 @@ impl Document {
         };
         change
     }
-    /// Edits until the matching `end_group` undo as one step. An IME composition is one group.
+
     pub fn begin_group(&mut self) {
         if self.group.is_none() {
             self.group = Some((self.text.clone(), self.selection));
             self.run = Run::Ended;
         }
     }
+
     pub fn end_group(&mut self) {
         if let Some(before) = self.group.take()
             && before.0 != self.text
@@ -153,7 +156,7 @@ impl Document {
             self.push_step(before);
         }
     }
-    /// `None` when there is nothing to undo. Closes an open group first.
+
     pub fn undo(&mut self) -> Option<Change> {
         self.end_group();
         let mut step = self.undo.pop()?;
@@ -162,6 +165,7 @@ impl Document {
         self.redo.push(step);
         Some(change)
     }
+
     pub fn redo(&mut self) -> Option<Change> {
         self.end_group();
         let mut step = self.redo.pop()?;
@@ -171,11 +175,10 @@ impl Document {
         Some(change)
     }
 
-    /// Takes over a text that came from outside the window.
     pub fn reload(&mut self, text: &str) -> Change {
         self.exchange(Rope::from_str(text))
     }
-    /// Ticks the checkbox of `line`, or clears it. `None` if the line has none.
+
     pub fn tick(&mut self, line: usize) -> Option<Change> {
         let checkbox = self.checkbox(line)?;
         let mut text = self.text.clone();
@@ -183,7 +186,7 @@ impl Document {
         text.insert_char(checkbox.state, if checkbox.done { ' ' } else { 'x' });
         Some(self.exchange(text))
     }
-    /// Moves an offset out of the symbols that a checkbox hides, to the end or the start of them.
+
     pub fn outside_checkbox(&self, at: usize, forward: bool) -> usize {
         match self.checkbox(self.text.char_to_line(at)) {
             Some(Checkbox { chars, .. }) if chars.start < at && at < chars.end => {
@@ -204,14 +207,14 @@ impl Document {
         let Block::Task(task) = parsed.block else {
             return None;
         };
-        // Only spaces, tabs and ASCII symbols come before the body, so here bytes are chars.
+        let char_at = |byte: usize| range.start + text[..byte].chars().count();
         Some(Checkbox {
-            chars: range.start + task.start..range.start + parsed.body,
-            state: range.start + task.state,
+            chars: char_at(task.start)..char_at(parsed.body),
+            state: char_at(task.state),
             done: task.done,
         })
     }
-    /// Shows `text` instead, as one undo step. The selection stays with the text around it.
+
     fn exchange(&mut self, text: Rope) -> Change {
         self.end_group();
         let mut old = text;
@@ -247,6 +250,7 @@ impl Document {
             .flatten()
             .map_or(start, |byte| start + line[..byte].chars().count())
     }
+
     pub fn next_grapheme(&self, at: usize) -> usize {
         let (start, line) = self.line_around(at);
         let byte = char_to_byte(&line, at - start);
@@ -259,7 +263,7 @@ impl Document {
             .flatten()
             .map_or(at + 1, |next| at + line[byte..next].chars().count())
     }
-    /// The start of the word before `at`, as Ctrl+Left moves in Windows. A line end is a stop too.
+
     pub fn prev_word(&self, at: usize) -> usize {
         let (start, line) = self.line_around(at);
         if at == start {
@@ -273,7 +277,7 @@ impl Document {
             .last()
             .unwrap_or(start)
     }
-    /// The start of the word after `at`, as Ctrl+Right moves in Windows. A line end is a stop too.
+
     pub fn next_word(&self, at: usize) -> usize {
         let (start, line) = self.line_around(at);
         let end = start + line.chars().count();
@@ -287,8 +291,7 @@ impl Document {
             .find(|&word| word > at)
             .unwrap_or(end)
     }
-    /// The word around `at`, for a double click. Between a word and a space or punctuation it is
-    /// the word, because a click on the right half of its last letter lands there.
+
     pub fn word_at(&self, at: usize) -> Range<usize> {
         let (start, line) = self.line_around(at);
         segments(&line)
@@ -299,7 +302,7 @@ impl Document {
                 start + segment.chars.start..start + segment.chars.end
             })
     }
-    /// The chars of a line, without its newline.
+
     pub fn line_range(&self, line: usize) -> Range<usize> {
         let start = self.text.line_to_char(line);
         if line + 1 == self.text.len_lines() {
@@ -308,6 +311,7 @@ impl Document {
             start..self.text.line_to_char(line + 1) - 1
         }
     }
+
     pub fn word_count(&self) -> usize {
         self.text
             .lines()
@@ -328,6 +332,7 @@ impl Document {
             _ => false,
         }
     }
+
     fn push_step(&mut self, (text, before): (Rope, Selection)) {
         self.undo.push(Step {
             text,
@@ -336,12 +341,13 @@ impl Document {
         });
         self.redo.clear();
     }
+
     fn swap_text(&mut self, other: &mut Rope) -> Change {
         std::mem::swap(&mut self.text, other);
         self.run = Run::Ended;
         difference(other, &self.text)
     }
-    /// The first char of the line that holds `at`, and the line's text without its newline.
+
     fn line_around(&self, at: usize) -> (usize, Cow<'_, str>) {
         let range = self.line_range(self.text.char_to_line(at));
         (range.start, self.text.slice(range).into())
@@ -354,7 +360,6 @@ fn char_to_byte(line: &str, at: usize) -> usize {
         .map_or(line.len(), |(byte, _)| byte)
 }
 
-/// Ordered by what a double click prefers.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Class {
     Space,
@@ -402,7 +407,6 @@ fn difference(old: &Rope, new: &Rope) -> Change {
     )
     .min(old.len_bytes() - start_byte)
     .min(new.len_bytes() - start_byte);
-    // The shared bytes may begin inside a char, and that whole char then belongs to the change.
     let suffix_start = old.len_bytes() - suffix;
     let mut old_end = old.byte_to_char(suffix_start);
     if old.char_to_byte(old_end) < suffix_start {
@@ -440,7 +444,6 @@ fn shared_prefix<'a>(
     }
 }
 
-/// The same from the end, for chunks that arrive last to first.
 fn shared_suffix<'a>(
     mut a: impl Iterator<Item = &'a str>,
     mut b: impl Iterator<Item = &'a str>,
@@ -479,14 +482,17 @@ mod tests {
             document.replace(range, &c.to_string(), EditKind::Typing);
         }
     }
+
     fn backspace(document: &mut Document) {
         let at = document.selection().head;
         let start = document.prev_grapheme(at);
         document.replace(start..at, "", EditKind::Deleting);
     }
+
     fn caret_at(document: &mut Document, at: usize) {
         document.set_selection(Selection::caret(at));
     }
+
     fn undone(document: &mut Document) -> Vec<String> {
         std::iter::from_fn(|| document.undo().map(|_| document.text().to_string())).collect()
     }

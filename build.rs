@@ -1,5 +1,7 @@
 use std::path::Path;
 
+const APP_ICON: usize = 1;
+
 fn main() {
     println!("cargo:rerun-if-changed=assets/minchu.manifest");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
@@ -20,7 +22,6 @@ fn main() {
     }
 }
 
-/// The icon, and the name that Windows shows for the exe, such as under "Open with".
 fn resources(icon: &Path) -> String {
     let icon = icon.display().to_string().replace('\\', "\\\\");
     let version = env!("CARGO_PKG_VERSION");
@@ -32,7 +33,7 @@ fn resources(icon: &Path) -> String {
     ]
     .join(",");
     format!(
-        r#"1 ICON "{icon}"
+        r#"{APP_ICON} ICON "{icon}"
 1 VERSIONINFO
 FILEVERSION {numbers}
 PRODUCTVERSION {numbers}

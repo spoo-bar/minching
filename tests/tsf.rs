@@ -4,10 +4,12 @@ use minchu::win::{Minchu, Options};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::rc::Rc;
+use std::sync::Once;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use windows::Win32::Foundation::{LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_ESCAPE, VK_HOME};
 use windows::Win32::UI::TextServices::*;
@@ -147,7 +149,6 @@ fn a_move_to_a_sharper_monitor_brings_no_title_bar() {
         right: 940,
         bottom: 640,
     };
-    // 144 dots per inch in both directions, as at 150%.
     let dpi = WPARAM(144 << 16 | 144);
     let mut outer = RECT::default();
     let mut client = POINT::default();
@@ -173,6 +174,7 @@ struct Editor {
 
 impl Editor {
     fn open(text: &str) -> Self {
+        keep_com_loaded();
         let folder = tempfile::tempdir().unwrap();
         fs::write(folder.path().join("Note.md"), text).unwrap();
         let options = Options {
@@ -304,6 +306,16 @@ impl Editor {
     }
 }
 
+/// The app has one main thread, but here each test has its own. Without this, Windows unloads its
+/// components when the last thread that uses COM ends, while the `windows` crate still keeps
+/// pointers to them for the next test.
+fn keep_com_loaded() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        unsafe { CoIncrementMTAUsage() }.expect("COM did not start");
+    });
+}
+
 fn selection(context: &ITfContext, cookie: u32) -> Result<ITfRange> {
     let mut selection = [TF_SELECTION::default()];
     let mut count = 0;
@@ -342,7 +354,7 @@ impl ITfEditSession_Impl for EditSession_Impl {
 
 #[implement(ITfCompositionSink, Agile = false)]
 struct CompositionSink(Rc<Cell<bool>>);
-// SAFETY: as above.
+// SAFETY: these tests use COM on one thread only.
 unsafe impl Send for CompositionSink {}
 unsafe impl Sync for CompositionSink {}
 

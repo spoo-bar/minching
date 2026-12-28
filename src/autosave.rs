@@ -1,14 +1,3 @@
-//! Saves on a background thread. The thread owns the timing, so neither a slow disk nor a busy
-//! window can delay the other.
-//!
-//! It also owns the file, and knows which version of it the window's text is based on. When
-//! another program changes the file, the thread offers the new text to the window. The window
-//! takes it only if it holds no newer text of its own. Otherwise that text is about to be saved,
-//! and the save keeps both.
-//!
-//! The file is named after the note's title once the window says that an edit is finished. While
-//! a title is being typed, every letter would otherwise rename the file.
-
 use crate::markdown;
 use crate::store::{self, Contents, FileFormat, OpenNote, Version};
 use ropey::Rope;
@@ -27,23 +16,16 @@ const LOOK_AFTER: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileEvent {
-    /// The file that now holds the text. Not the one that was opened if a new note's name was
-    /// taken in the meantime.
     Saved(PathBuf),
-    /// The text is still held in memory and the save is retried every second.
     Failed(String),
-    /// Another program had changed the file before this save. Its version is now in this copy.
     KeptBoth(PathBuf),
     Changed(Offer),
-    /// The file is now called after the note's title.
     Renamed(PathBuf),
 }
 
-/// What another program saved, for [`Autosaver::accept`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer {
     contents: Contents,
-    /// How many texts the thread had received from the window by then.
     received: u64,
 }
 
@@ -70,13 +52,10 @@ struct Unsaved {
 }
 
 impl Autosaver {
-    /// `report` runs on the save thread after every attempt to save, and when another program
-    /// changed the file.
     pub fn start(note: &OpenNote, report: impl Fn(FileEvent) + Send + 'static) -> Self {
         Self::start_with(note, true, report)
     }
 
-    /// For a file that is not in the notes folder: it keeps its name, whatever its title.
     pub fn start_in_place(note: &OpenNote, report: impl Fn(FileEvent) + Send + 'static) -> Self {
         Self::start_with(note, false, report)
     }
@@ -101,25 +80,24 @@ impl Autosaver {
         };
         Self {
             messages: Some(messages),
-            thread: Some(thread::spawn(move || run(&inbox, file))),
+            thread: Some(thread::spawn(move || SaveThread::new(file).run(&inbox))),
             sent: Cell::new(0),
         }
     }
-    /// Hands over the latest text. It is on disk well within the second that F2 allows.
+
     pub fn changed(&self, text: Rope) {
         self.sent.set(self.sent.get() + 1);
         self.send(Message::Changed(text));
     }
-    /// Names the file after the title once the latest text is saved.
+
     pub fn finished(&self) {
         self.send(Message::Finished);
     }
-    /// Asks the thread to check whether another program changed the file.
+
     pub fn look(&self) {
         self.send(Message::Look);
     }
-    /// Returns the text that the window must show now, or `None` if the window has handed over a
-    /// newer text since the offer.
+
     #[must_use]
     pub fn accept(&self, offer: Offer) -> Option<String> {
         if offer.received != self.sent.get() {
@@ -133,8 +111,7 @@ impl Autosaver {
         self.send(Message::Accepted { format, version });
         Some(text)
     }
-    /// Saves anything outstanding now, names the file, updates the links to it, and waits
-    /// for the result of the save.
+
     pub fn flush(&self) -> io::Result<()> {
         let (reply, result) = mpsc::channel();
         self.send(Message::Flush(reply));
@@ -161,14 +138,10 @@ impl Drop for Autosaver {
 
 struct NoteFile<R> {
     path: PathBuf,
-    /// The title names the file, and links to it change with the title.
     follows_title: bool,
     format: FileFormat,
-    /// What the window's text is based on. `None` until there is a file.
     version: Option<Version>,
-    /// What the links in other notes call this one. `None` for a new note.
     title: Option<String>,
-    /// The window's latest text, if the file is not yet named after it.
     unnamed: Option<Rope>,
     links: LinkUpdates,
     report: R,
@@ -197,18 +170,20 @@ impl<R: Fn(FileEvent)> NoteFile<R> {
         }
     }
 
-    /// A file that cannot be renamed now is renamed after the next edit.
     fn name(&mut self) {
         let Some(text) = &self.unnamed else { return };
         if self.version.is_none() || !self.follows_title {
             return;
         }
         let lines = || text.lines().map(Cow::<str>::from);
-        let words = || {
-            let is_unnamed = store::is_unnamed_quick_note(&self.path);
-            is_unnamed.then(|| markdown::first_words(lines())).flatten()
-        };
-        if let Some(title) = markdown::title(lines()).or_else(words) {
+        let wanted = markdown::title(lines()).or_else(|| {
+            if store::is_unnamed_quick_note(&self.path) {
+                markdown::first_words(lines())
+            } else {
+                None
+            }
+        });
+        if let Some(title) = wanted {
             let Ok(path) = store::rename(&self.path, &title) else {
                 return;
             };
@@ -230,8 +205,13 @@ impl<R: Fn(FileEvent)> NoteFile<R> {
         self.unnamed = None;
     }
 
+    fn accept(&mut self, format: FileFormat, version: Version) {
+        self.format = format;
+        self.version = Some(version);
+        self.unnamed = None;
+    }
+
     fn look(&self, received: u64) -> io::Result<()> {
-        // A deleted note stays in the window, and the next change saves it again.
         if let Some(contents) = store::read_note(&self.path)?
             && Some(contents.version) != self.version
         {
@@ -247,8 +227,6 @@ struct LinkUpdate {
     new: String,
 }
 
-/// Updates the links in other notes one title at a time, on a thread of its own, because reading
-/// all notes can take longer than a save may wait. Dropping it waits for the last one.
 #[derive(Default)]
 struct LinkUpdates {
     queue: Option<Sender<LinkUpdate>>,
@@ -261,7 +239,6 @@ impl LinkUpdates {
             let (queue, updates) = mpsc::channel::<LinkUpdate>();
             self.thread = Some(thread::spawn(move || {
                 for LinkUpdate { renamed, old, new } in updates {
-                    // A link that could not be updated is a link to a note that does not exist.
                     let _ = store::update_links(&renamed, &old, &new);
                 }
             }));
@@ -280,85 +257,108 @@ impl Drop for LinkUpdates {
     }
 }
 
-fn run(inbox: &Receiver<Message>, mut file: NoteFile<impl Fn(FileEvent)>) {
-    let mut unsaved: Option<Unsaved> = None;
-    let mut look_due: Option<Instant> = None;
-    let mut received = 0;
-    let mut finished = false;
-    loop {
+struct SaveThread<R> {
+    file: NoteFile<R>,
+    unsaved: Option<Unsaved>,
+    look_due: Option<Instant>,
+    texts_received: u64,
+    naming_due: bool,
+}
+
+impl<R: Fn(FileEvent)> SaveThread<R> {
+    fn new(file: NoteFile<R>) -> Self {
+        Self {
+            file,
+            unsaved: None,
+            look_due: None,
+            texts_received: 0,
+            naming_due: false,
+        }
+    }
+
+    fn run(mut self, inbox: &Receiver<Message>) {
+        loop {
+            match self.next_message(inbox) {
+                Ok(Message::Changed(text)) => self.text_changed(text),
+                Ok(Message::Look) => {
+                    self.look_due
+                        .get_or_insert_with(|| Instant::now() + LOOK_AFTER);
+                }
+                Ok(Message::Accepted { format, version }) => self.file.accept(format, version),
+                Ok(Message::Finished) => {
+                    self.naming_due = true;
+                    if self.unsaved.is_none() {
+                        let _ = self.save_or_look_then_name();
+                    }
+                }
+                Ok(Message::Flush(reply)) => {
+                    self.naming_due = true;
+                    let result = self.save_or_look_then_name();
+                    self.file.links = LinkUpdates::default();
+                    let _ = reply.send(result);
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    let _ = self.save_or_look_then_name();
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.naming_due = true;
+                    let _ = self.save_or_look_then_name();
+                    return;
+                }
+            }
+        }
+    }
+
+    fn next_message(&self, inbox: &Receiver<Message>) -> Result<Message, RecvTimeoutError> {
+        let save_due = self.unsaved.as_ref().map(|unsaved| unsaved.due);
+        let Some(due) = save_due.or(self.look_due) else {
+            return inbox.recv().map_err(RecvTimeoutError::from);
+        };
         let now = Instant::now();
-        // A save looks at the file itself, so while one is due nothing else has to.
-        let due = unsaved.as_ref().map(|unsaved| unsaved.due).or(look_due);
-        let message = match due {
-            None => inbox.recv().map_err(RecvTimeoutError::from),
-            // Without this case a steady stream of changes could put off the save for ever.
-            Some(due) if due <= now => Err(RecvTimeoutError::Timeout),
-            Some(due) => inbox.recv_timeout(due - now),
-        };
-        let (reply, ended) = match message {
-            Ok(Message::Changed(text)) => {
-                received += 1;
-                file.unnamed = Some(text.clone());
-                let due =
-                    unsaved.map_or_else(|| Instant::now() + SAVE_AFTER, |unsaved| unsaved.due);
-                unsaved = Some(Unsaved { text, due });
-                continue;
-            }
-            Ok(Message::Finished) => {
-                finished = true;
-                if unsaved.is_some() {
-                    continue;
-                }
-                (None, false)
-            }
-            Ok(Message::Look) => {
-                look_due.get_or_insert_with(|| Instant::now() + LOOK_AFTER);
-                continue;
-            }
-            Ok(Message::Accepted { format, version }) => {
-                file.format = format;
-                file.version = Some(version);
-                file.unnamed = None;
-                continue;
-            }
-            Ok(Message::Flush(reply)) => {
-                finished = true;
-                (Some(reply), false)
-            }
-            Err(error) => {
-                let ended = error == RecvTimeoutError::Disconnected;
-                finished |= ended;
-                (None, ended)
-            }
-        };
-        let result = match unsaved.take() {
-            Some(Unsaved { text, .. }) => {
-                let result = file.save(&text);
-                if result.is_err() {
-                    let due = Instant::now() + RETRY_AFTER;
-                    unsaved = Some(Unsaved { text, due });
-                }
-                result
-            }
+        if due <= now {
+            return Err(RecvTimeoutError::Timeout);
+        }
+        inbox.recv_timeout(due - now)
+    }
+
+    fn text_changed(&mut self, text: Rope) {
+        self.texts_received += 1;
+        self.file.unnamed = Some(text.clone());
+        match &mut self.unsaved {
+            Some(unsaved) => unsaved.text = text,
             None => {
-                if look_due.take().is_some() && file.look(received).is_err() {
-                    // Another program still holds the file.
-                    look_due = Some(Instant::now() + RETRY_AFTER);
-                }
+                let due = Instant::now() + SAVE_AFTER;
+                self.unsaved = Some(Unsaved { text, due });
+            }
+        }
+    }
+
+    fn save_or_look_then_name(&mut self) -> io::Result<()> {
+        let result = match self.unsaved.take() {
+            Some(Unsaved { text, .. }) => self.save_or_retry_later(text),
+            None => {
+                self.look_if_due();
                 Ok(())
             }
         };
-        if finished && unsaved.is_none() {
-            finished = false;
-            file.name();
+        if self.unsaved.is_none() && std::mem::take(&mut self.naming_due) {
+            self.file.name();
         }
-        if let Some(reply) = reply {
-            // Whoever waits may read another note next, so its links must be up to date.
-            file.links = LinkUpdates::default();
-            let _ = reply.send(result);
+        result
+    }
+
+    fn save_or_retry_later(&mut self, text: Rope) -> io::Result<()> {
+        let result = self.file.save(&text);
+        if result.is_err() {
+            let due = Instant::now() + RETRY_AFTER;
+            self.unsaved = Some(Unsaved { text, due });
         }
-        if ended {
-            return;
+        result
+    }
+
+    fn look_if_due(&mut self) {
+        if self.look_due.take().is_some() && self.file.look(self.texts_received).is_err() {
+            self.look_due = Some(Instant::now() + RETRY_AFTER);
         }
     }
 }
@@ -378,11 +378,13 @@ mod tests {
         let saver = Autosaver::start(&store::open_note(path.parent().unwrap()).unwrap(), report);
         (saver, statuses)
     }
+
     fn note() -> (TempDir, PathBuf) {
         let dir = tempdir().unwrap();
         let path = dir.path().join("Note.md");
         (dir, path)
     }
+
     fn is_failure(status: &FileEvent) -> bool {
         matches!(status, FileEvent::Failed(_))
     }
@@ -571,7 +573,6 @@ mod tests {
             saver.changed("\n- Ask Jonas\nabout the drill".into());
             saver.flush().unwrap();
             assert!(file(name).exists(), "{name}");
-            // It has a name now, and keeps it.
             saver.changed("Ask Anna".into());
             saver.flush().unwrap();
             assert!(file(name).exists(), "{name}");

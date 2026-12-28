@@ -1,6 +1,3 @@
-//! All notes of the folder in memory, for search. A background thread reads them after the first
-//! frame, and later only those that changed.
-
 use crate::date::Date;
 use crate::{markdown, store};
 use std::cmp::Reverse;
@@ -8,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -22,7 +19,6 @@ pub struct Entry {
     title_id: String,
     folded_title: String,
     folded_text: String,
-    /// The hashtags, each with its place in the text.
     tags: Vec<(String, Range<usize>)>,
 }
 
@@ -31,8 +27,8 @@ impl Entry {
         let title = store::title(&path, text.lines());
         Self {
             title_id: markdown::title_id(&title),
-            folded_title: fold(&title),
-            folded_text: fold(&text),
+            folded_title: lowercase_keeping_offsets(&title),
+            folded_text: lowercase_keeping_offsets(&text),
             tags: markdown::tags(&text)
                 .into_iter()
                 .map(|range| (markdown::tag_id(&text[range.start + 1..range.end]), range))
@@ -44,9 +40,20 @@ impl Entry {
             size,
         }
     }
+
+    fn rank(&self, query: &str) -> Option<(Rank, Option<Range<usize>>)> {
+        match self.folded_title.find(query) {
+            Some(0) if self.folded_title.len() == query.len() => Some((Rank::WholeTitle, None)),
+            Some(0) => Some((Rank::TitleStart, None)),
+            Some(_) => Some((Rank::InTitle, None)),
+            None => {
+                let at = self.folded_text.find(query)?;
+                Some((Rank::InText, Some(at..at + query.len())))
+            }
+        }
+    }
 }
 
-/// Cheap to clone. The notes are in order, the one that changed last first.
 #[derive(Clone, Debug, Default)]
 pub struct Library {
     notes: Vec<Arc<Entry>>,
@@ -55,23 +62,17 @@ pub struct Library {
 #[derive(Clone, Debug)]
 pub struct Found {
     pub note: Arc<Entry>,
-    /// Where the text matches, if the title does not.
     at: Option<Range<usize>>,
 }
 
-/// A way to complete what was typed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Suggestion {
-    /// What is still missing.
     pub rest: String,
-    /// How many of the typed characters make way for `inserted`.
     pub replaced: usize,
     pub inserted: String,
-    /// All of it, to show in a hint.
     pub name: String,
 }
 
-/// A piece of a note around a match, on one line.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Excerpt {
     pub text: String,
@@ -79,7 +80,6 @@ pub struct Excerpt {
 }
 
 impl Library {
-    /// Reads the notes in `dir`, except those that `known` already holds as they are.
     fn read(dir: &Path, known: &Self) -> Self {
         let known: HashMap<&Path, &Arc<Entry>> = known
             .notes
@@ -101,13 +101,13 @@ impl Library {
         };
         let mut notes: Vec<_> = files.filter_map(read).collect();
         notes.sort_by(|a, b| {
-            let newest_first = b.modified.cmp(&a.modified);
-            newest_first.then_with(|| a.title.cmp(&b.title))
+            b.modified
+                .cmp(&a.modified)
+                .then_with(|| a.title.cmp(&b.title))
         });
         Self { notes }
     }
 
-    /// With `text` for the note at `path`, which may have changed since it was read.
     #[must_use]
     pub fn with_note(&self, path: &Path, text: String) -> Self {
         let mut notes = self.notes.clone();
@@ -124,12 +124,10 @@ impl Library {
         Self { notes }
     }
 
-    /// The notes that changed last, the newest first.
     pub fn recent(&self, count: usize) -> &[Arc<Entry>] {
         &self.notes[..count.min(self.notes.len())]
     }
 
-    /// Without the note at `path`, which was deleted.
     #[must_use]
     pub fn without(&self, path: &Path) -> Self {
         let mut notes = self.notes.clone();
@@ -137,8 +135,6 @@ impl Library {
         Self { notes }
     }
 
-    /// The hashtags that start with `start`, in alphabetical order, each with the number of notes
-    /// that have it.
     pub fn tags(&self, start: &str) -> Vec<(String, usize)> {
         let start = markdown::tag_id(start);
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -148,17 +144,18 @@ impl Library {
                 *counts.entry(tag).or_default() += 1;
             }
         }
-        let owned = counts.into_iter();
-        owned.map(|(tag, count)| (tag.to_owned(), count)).collect()
+        counts
+            .into_iter()
+            .map(|(tag, count)| (tag.to_owned(), count))
+            .collect()
     }
 
-    /// Longer hashtags that start like `typed`, the most used one first.
     pub fn complete_tag(&self, typed: &str) -> Vec<Suggestion> {
         let typed = markdown::tag_id(typed);
         let mut tags = self.tags(&typed);
         tags.sort_by_key(|(_, count)| Reverse(*count));
-        let longer = tags.into_iter().filter(|(tag, _)| *tag != typed);
-        longer
+        tags.into_iter()
+            .filter(|(tag, _)| *tag != typed)
             .map(|(tag, _)| {
                 let rest = tag[typed.len()..].to_owned();
                 Suggestion {
@@ -171,27 +168,25 @@ impl Library {
             .collect()
     }
 
-    /// Titles that start like `typed`, of the notes besides the one at `open`. The one that
-    /// changed last comes first.
     pub fn complete_title(&self, typed: &str, open: &Path) -> Vec<Suggestion> {
         const MOST: usize = 50;
         let length = typed.chars().count();
         let typed = typed.to_lowercase();
         let mut seen = HashSet::new();
-        let matching = self.notes.iter().filter(|note| {
-            let start: String = note.title.chars().take(length).collect();
-            note.path != open
-                && !note.title.contains(['[', ']'])
-                && start.to_lowercase() == typed
-                && seen.insert(&note.title_id)
-        });
-        matching
+        self.notes
+            .iter()
+            .filter(|note| {
+                let start: String = note.title.chars().take(length).collect();
+                note.path != open
+                    && !note.title.contains(['[', ']'])
+                    && start.to_lowercase() == typed
+                    && seen.insert(&note.title_id)
+            })
             .take(MOST)
             .map(|note| {
                 let rest: String = note.title.chars().skip(length).collect();
                 Suggestion {
                     rest: rest + "]]",
-                    // With the capitals that the title has.
                     replaced: length,
                     inserted: format!("{}]]", note.title),
                     name: note.title.clone(),
@@ -200,22 +195,24 @@ impl Library {
             .collect()
     }
 
-    /// The notes with exactly this hashtag, the one that changed last first.
     pub fn tagged(&self, tag: &str) -> Vec<Found> {
         let tag = markdown::tag_id(tag);
-        let found = self.notes.iter().filter_map(|note| {
-            let (_, at) = note.tags.iter().find(|(name, _)| *name == tag)?;
-            Some(Found {
-                note: Arc::clone(note),
-                at: Some(at.clone()),
+        self.notes
+            .iter()
+            .filter_map(|note| {
+                let (_, at) = note.tags.iter().find(|(name, _)| *name == tag)?;
+                Some(Found {
+                    note: Arc::clone(note),
+                    at: Some(at.clone()),
+                })
             })
-        });
-        found.collect()
+            .collect()
     }
 
     pub fn len(&self) -> usize {
         self.notes.len()
     }
+
     pub fn is_empty(&self) -> bool {
         self.notes.is_empty()
     }
@@ -225,14 +222,13 @@ impl Library {
         self.notes.iter().find(|note| note.title_id == id)
     }
 
-    /// A note with this title besides the one at `path`.
     pub fn titled_elsewhere(&self, title: &str, path: &Path) -> Option<&Arc<Entry>> {
         let id = markdown::title_id(title);
-        let mut notes = self.notes.iter();
-        notes.find(|note| note.title_id == id && note.path != path)
+        self.notes
+            .iter()
+            .find(|note| note.title_id == id && note.path != path)
     }
 
-    /// The daily note before or after a day. Days without a note are skipped.
     pub fn day_beside(&self, day: Date, later: bool) -> Option<&Arc<Entry>> {
         let days = self.notes.iter().filter_map(|note| {
             let other = Date::of_daily_note(&note.path)?;
@@ -252,7 +248,6 @@ impl Library {
         self.notes.iter().find(|note| note.path == path)
     }
 
-    /// Whether nothing was read again to get from one library to the other.
     fn is_same(&self, other: &Self) -> bool {
         self.notes.len() == other.notes.len()
             && self
@@ -262,28 +257,34 @@ impl Library {
                 .all(|(a, b)| Arc::ptr_eq(a, b))
     }
 
-    /// The notes with `query` in their title or text, ignoring capitals. Better matches come
-    /// first, and among equals the note that changed last. An empty query finds every note.
     pub fn find(&self, query: &str) -> Vec<Found> {
-        let query = fold(query);
-        let mut found: Vec<(u8, Found)> = Vec::new();
-        for note in &self.notes {
-            let title = note.folded_title.find(&query);
-            let (rank, at) = match title {
-                Some(0) if note.folded_title.len() == query.len() => (0, None),
-                Some(0) => (1, None),
-                Some(_) => (2, None),
-                None => match note.folded_text.find(&query) {
-                    Some(at) => (3, Some(at..at + query.len())),
-                    None => continue,
-                },
-            };
-            let note = Arc::clone(note);
-            found.push((if query.is_empty() { 0 } else { rank }, Found { note, at }));
+        let matching = |note: &Arc<Entry>, at| Found {
+            note: Arc::clone(note),
+            at,
+        };
+        if query.is_empty() {
+            return self.notes.iter().map(|note| matching(note, None)).collect();
         }
-        found.sort_by_key(|(rank, _)| *rank);
-        found.into_iter().map(|(_, found)| found).collect()
+        let query = lowercase_keeping_offsets(query);
+        let mut ranked: Vec<(Rank, Found)> = self
+            .notes
+            .iter()
+            .filter_map(|note| {
+                let (rank, at) = note.rank(&query)?;
+                Some((rank, matching(note, at)))
+            })
+            .collect();
+        ranked.sort_by_key(|(rank, _)| *rank);
+        ranked.into_iter().map(|(_, found)| found).collect()
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    WholeTitle,
+    TitleStart,
+    InTitle,
+    InText,
 }
 
 impl Found {
@@ -299,7 +300,6 @@ impl Found {
         let mut start = 0;
         if at.start > BEFORE {
             let near = text.floor_char_boundary(at.start - BEFORE);
-            // A whole word to start with, if there is one before the match.
             let word = text[near..at.start].find(char::is_whitespace);
             start = near + word.map_or(0, |space| space + 1);
         }
@@ -316,9 +316,7 @@ impl Found {
     }
 }
 
-/// Lower case, but only where that takes as many bytes, so that a place in the result is the
-/// same place in `text`.
-fn fold(text: &str) -> String {
+fn lowercase_keeping_offsets(text: &str) -> String {
     let lower = |char: char| {
         if char.is_ascii() {
             return char.to_ascii_lowercase();
@@ -332,40 +330,29 @@ fn fold(text: &str) -> String {
     text.chars().map(lower).collect()
 }
 
-/// Reads the library on a thread of its own.
 pub struct Librarian {
     requests: Sender<Request>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Request {
     Now,
     Soon,
 }
 
-/// While someone types, the folder changes several times a second.
 const SOON: Duration = Duration::from_secs(1);
 
 impl Librarian {
-    /// Reads all notes in `dir` now. `publish` runs on the reading thread.
     pub fn start(dir: PathBuf, publish: impl Fn(Library) + Send + 'static) -> Self {
         let (requests, inbox) = mpsc::channel();
         thread::spawn(move || {
             let mut library = Library::read(&dir, &Library::default());
             publish(library.clone());
-            while let Ok(mut request) = inbox.recv() {
-                let due = Instant::now() + SOON;
-                while let Request::Soon = request {
-                    let left = due.saturating_duration_since(Instant::now());
-                    match inbox.recv_timeout(left) {
-                        Ok(next) => request = next,
-                        Err(RecvTimeoutError::Timeout) => break,
-                        Err(RecvTimeoutError::Disconnected) => return,
-                    }
-                }
+            while let Some(request) = next_merged_request(&inbox) {
                 let new = Library::read(&dir, &library);
                 let is_news = !new.is_same(&library);
                 library = new;
-                if is_news || matches!(request, Request::Now) {
+                if is_news || request == Request::Now {
                     publish(library.clone());
                 }
             }
@@ -373,15 +360,27 @@ impl Librarian {
         Self { requests }
     }
 
-    /// Looks for changed notes now, and publishes in any case.
     pub fn refresh(&self) {
         let _ = self.requests.send(Request::Now);
     }
 
-    /// Looks for changed notes within a second, and publishes only if there are any.
     pub fn refresh_soon(&self) {
         let _ = self.requests.send(Request::Soon);
     }
+}
+
+fn next_merged_request(inbox: &Receiver<Request>) -> Option<Request> {
+    let mut request = inbox.recv().ok()?;
+    let due = Instant::now() + SOON;
+    while request == Request::Soon {
+        let left = due.saturating_duration_since(Instant::now());
+        match inbox.recv_timeout(left) {
+            Ok(next) => request = next,
+            Err(RecvTimeoutError::Timeout) => break,
+            Err(RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+    Some(request)
 }
 
 #[cfg(test)]
@@ -390,7 +389,6 @@ mod tests {
     use std::fs;
     use tempfile::{TempDir, tempdir};
 
-    /// The first note is the newest.
     fn folder(notes: &[(&str, &str)]) -> TempDir {
         let dir = tempdir().unwrap();
         for (age, (name, text)) in notes.iter().enumerate() {
@@ -402,9 +400,11 @@ mod tests {
         }
         dir
     }
+
     fn read(dir: &TempDir) -> Library {
         Library::read(dir.path(), &Library::default())
     }
+
     fn titles(found: &[Found]) -> Vec<&str> {
         found
             .iter()
@@ -611,5 +611,34 @@ mod tests {
         let dir = tempdir().unwrap();
         let library = Library::read(&dir.path().join("none"), &Library::default());
         assert!(library.is_empty());
+    }
+
+    #[test]
+    fn a_request_for_now_does_not_wait_for_the_one_before() {
+        let dir = folder(&[("a.md", "")]);
+        let (sender, libraries) = mpsc::channel();
+        let publish = move |library: Library| {
+            let _ = sender.send(library.len());
+        };
+        let librarian = Librarian::start(dir.path().into(), publish);
+        let patience = Duration::from_secs(10);
+        assert_eq!(libraries.recv_timeout(patience), Ok(1));
+        let asked = Instant::now();
+        librarian.refresh_soon();
+        librarian.refresh();
+        assert_eq!(libraries.recv_timeout(patience), Ok(1));
+        assert!(asked.elapsed() < SOON);
+    }
+
+    #[test]
+    fn an_empty_query_finds_every_note_in_its_order() {
+        let dir = folder(&[("a.md", "x"), ("b.md", "# Title"), ("c.md", "")]);
+        let library = read(&dir);
+        let found = library.find("");
+        assert!(found.iter().all(|found| !found.has_excerpt()));
+        let found: Vec<_> = found.iter().map(|found| &found.note.path).collect();
+        let recent: Vec<_> = library.recent(9).iter().map(|note| &note.path).collect();
+        assert_eq!(found, recent);
+        assert_eq!(found.len(), 3);
     }
 }

@@ -36,11 +36,8 @@ pub struct Options {
     pub state_dir: Option<PathBuf>,
     pub notes_dir: Option<PathBuf>,
     pub trace: bool,
-    /// Starts without a window, which is how Windows starts Minchu.
     pub tray: bool,
-    /// Ends the Minchu that is running, and does nothing else.
     pub quit: bool,
-    /// What to do, in this Minchu or in the one that is running.
     pub request: Option<Request>,
 }
 
@@ -73,14 +70,10 @@ pub fn run() {
     }
 }
 
-/// The running app.
 pub struct Minchu {
-    // The windows are dropped first, because each shell cleans up while its window is destroyed.
-    quick: OnceCell<(Window, Rc<Shell>)>,
-    /// The windows beside the main one.
-    more: RefCell<Vec<(Window, Rc<Shell>)>>,
-    _window: Window,
-    shell: Rc<Shell>,
+    quick: OnceCell<ShellWindow>,
+    more: RefCell<Vec<ShellWindow>>,
+    main: ShellWindow,
     fonts: view::Fonts,
     shared: Shared,
     _instance: SingleInstance,
@@ -88,13 +81,10 @@ pub struct Minchu {
 }
 
 impl Minchu {
-    /// Opens the window with the note in it, or only the tray icon. `None` when another process
-    /// uses the same settings, or to end that process.
     pub fn start(options: Options) -> Result<Option<Self>> {
         let is_portable = options.state_dir.is_some();
         let state_dir = match options.state_dir {
-            // The jump list starts Minchu in another folder.
-            Some(dir) => std::path::absolute(&dir).unwrap_or(dir),
+            Some(dir) => absolute(dir),
             None => system::known_folder(&FOLDERID_LocalAppData)?.join("Minchu"),
         };
         if options.quit {
@@ -103,30 +93,26 @@ impl Minchu {
         }
         let wants_quick_note = options.request == Some(Request::QuickNote);
         let is_hidden = wants_quick_note || options.tray && options.request.is_none();
-        // A request says itself what comes to the front.
         let comes_forward = !is_hidden && options.request.is_none();
         let Some(instance) = SingleInstance::claim(&state_dir, comes_forward) else {
-            if let Some(mut request) = options.request {
-                if let Request::File(file) = &mut request {
-                    // The other process may be in a different folder.
-                    *file = std::path::absolute(&file).unwrap_or(file.clone());
-                }
+            if let Some(request) = options.request {
+                let request = match request {
+                    Request::File(file) => Request::File(absolute(file)),
+                    request => request,
+                };
                 SingleInstance::hand_over(&state_dir, &request);
             }
             return Ok(None);
         };
-        let notes_dir = options.notes_dir;
-        let notes_dir = notes_dir.map(|dir| std::path::absolute(&dir).unwrap_or(dir));
+        let notes_dir = options.notes_dir.map(absolute);
         let mut jump_options = String::new();
         if is_portable {
             jump_options += &format!("--state-dir {} ", jump::quoted(&state_dir));
-            // Otherwise this copy would change the jump list of the usual one.
             instance.use_own_taskbar_icon();
         }
         if let Some(dir) = &notes_dir {
             jump_options += &format!("--notes-dir {} ", jump::quoted(dir));
         }
-        // These two take the longest, so they run beside everything else.
         let graphics = Rc::new(Graphics::start());
         let fonts = thread::spawn(view::Fonts::load);
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
@@ -159,25 +145,16 @@ impl Minchu {
 
         let (window, connect) = open_window("Minchu")?;
         let fonts = fonts.join().unwrap_or(Err(E_FAIL.into()))?;
-        let hwnd = HWND(window.hwnd());
-        let shell = Rc::new(Shell::new(
-            hwnd,
-            Opens::Main,
-            fonts.clone(),
-            shared.clone(),
-        )?);
-        connect(&shell);
-        shared.windows.add(&shell);
-        // Not before, because a file that arrives without a shell would be lost.
-        instance.mark(hwnd);
+        let main = ShellWindow::connected(window, connect, Opens::Main, &fonts, &shared)?;
+        shared.windows.add(&main.shell);
+        instance.mark(main.shell.hwnd());
         if !is_hidden {
-            shell.show()?;
+            main.shell.show()?;
         }
         let minchu = Self {
             quick: OnceCell::new(),
             more: RefCell::default(),
-            _window: window,
-            shell,
+            main,
             fonts,
             shared,
             _instance: instance,
@@ -187,63 +164,42 @@ impl Minchu {
             minchu.start_background();
         }
         if wants_quick_note {
-            minchu.shell.queue(Command::QuickNote);
+            minchu.main.shell.queue(Command::QuickNote);
         }
         Ok(Some(minchu))
     }
 
-    /// Prepares the quick note, so that it can appear at once, and the tray.
     fn start_background(&self) {
         let quick = self.open_quick_note().ok();
-        let quick = quick.map(|quick| &self.quick.get_or_init(|| quick).1);
-        self.shell.start_background(quick);
+        let quick = quick.map(|quick| &self.quick.get_or_init(|| quick).shell);
+        self.main.shell.start_background(quick);
     }
 
-    fn open_quick_note(&self) -> Result<(Window, Rc<Shell>)> {
-        let (window, connect) = open_window("Quick note")?;
-        let hwnd = HWND(window.hwnd());
-        let shell = Shell::new(
-            hwnd,
-            Opens::QuickNote,
-            self.fonts.clone(),
-            self.shared.clone(),
-        )?;
-        let shell = Rc::new(shell);
-        connect(&shell);
-        frame::prepare(hwnd)?;
-        Ok((window, shell))
+    fn open_quick_note(&self) -> Result<ShellWindow> {
+        let quick = ShellWindow::open("Quick note", Opens::QuickNote, &self.fonts, &self.shared)?;
+        frame::prepare(quick.shell.hwnd())?;
+        Ok(quick)
     }
 
     fn open_note(&self, new: NewWindow) -> Result<()> {
-        let (window, connect) = open_window("Minchu")?;
-        let hwnd = HWND(window.hwnd());
-        let shell = Shell::new(
-            hwnd,
-            Opens::Note(new),
-            self.fonts.clone(),
-            self.shared.clone(),
-        )?;
-        let shell = Rc::new(shell);
-        connect(&shell);
-        shell.show()?;
-        shell.come_forward();
-        self.shared.windows.add(&shell);
-        self.more.borrow_mut().push((window, shell));
+        let opened = ShellWindow::open("Minchu", Opens::Note(new), &self.fonts, &self.shared)?;
+        opened.shell.show()?;
+        opened.shell.come_forward();
+        self.shared.windows.add(&opened.shell);
+        self.more.borrow_mut().push(opened);
         Ok(())
     }
 
-    /// Destroys the windows that were closed, and opens those that were asked for.
     fn update_windows(&self) {
         let closed: Vec<_> = {
             let mut more = self.more.borrow_mut();
-            more.extract_if(.., |(_, shell)| shell.is_closed())
-                .collect()
+            more.extract_if(.., |open| open.shell.is_closed()).collect()
         };
         // Windows sends messages to the other windows meanwhile, so nothing is borrowed.
         drop(closed);
         while let Some(new) = self.shared.windows.take_wanted() {
             if let Err(error) = self.open_note(new) {
-                self.shell.report_not_opened(&error.message());
+                self.main.shell.report_not_opened(&error.message());
             }
         }
     }
@@ -256,46 +212,89 @@ impl Minchu {
     }
 
     pub fn dispatch(&self, message: &MSG) {
-        let was_ready = self.shell.is_ready();
+        let was_ready = self.main.shell.is_ready();
         let shell = {
             let more = self.more.borrow();
             let mut others = self.quick.get().into_iter().chain(more.iter());
-            let shell = others.find(|(_, shell)| shell.hwnd() == message.hwnd);
-            Rc::clone(shell.map_or(&self.shell, |(_, shell)| shell))
+            let shell = others.find(|open| open.shell.hwnd() == message.hwnd);
+            Rc::clone(shell.map_or(&self.main.shell, |open| &open.shell))
         };
         shell.dispatch(message);
         self.update_windows();
-        if self.quick.get().is_none() && !was_ready && self.shell.is_ready() {
+        if self.quick.get().is_none() && !was_ready && self.main.shell.is_ready() {
             self.start_background();
         }
     }
 
-    // The tests play a text service in this process and need to look inside.
-
     #[doc(hidden)]
     pub fn hwnd(&self) -> HWND {
-        self.shell.hwnd()
+        self.main.shell.hwnd()
     }
+
     #[doc(hidden)]
     pub fn text(&self) -> String {
-        let text = self.shell.with(|app| app.text().to_string());
+        let text = self.main.shell.with(|app| app.text().to_string());
         text.unwrap_or_default()
     }
+
     #[doc(hidden)]
     pub fn text_input(&self) -> Option<&TextInput> {
-        self.shell.text_input()
+        self.main.shell.text_input()
     }
+
     #[doc(hidden)]
     pub fn search(&self) {
-        self.shell.queue(Command::Search);
+        self.main.shell.queue(Command::Search);
     }
+
     #[doc(hidden)]
     pub fn undo(&self) {
-        self.shell.queue(Command::Act(Action::Undo));
+        self.main.shell.queue(Command::Act(Action::Undo));
     }
 }
 
-/// Makes a hidden window, and a function that connects it to its shell.
+struct ShellWindow {
+    window: Option<Window>,
+    shell: Rc<Shell>,
+}
+
+impl ShellWindow {
+    fn open(title: &str, opens: Opens, fonts: &view::Fonts, shared: &Shared) -> Result<Self> {
+        let (window, connect) = open_window(title)?;
+        Self::connected(window, connect, opens, fonts, shared)
+    }
+
+    fn connected(
+        window: Window,
+        connect: impl FnOnce(&Rc<Shell>),
+        opens: Opens,
+        fonts: &view::Fonts,
+        shared: &Shared,
+    ) -> Result<Self> {
+        let hwnd = HWND(window.hwnd());
+        let shell = Rc::new(Shell::new(hwnd, opens, fonts.clone(), shared.clone())?);
+        connect(&shell);
+        Ok(Self {
+            window: Some(window),
+            shell,
+        })
+    }
+
+    fn destroy_window_while_shell_lives(&mut self) {
+        self.window.take();
+    }
+}
+
+impl Drop for ShellWindow {
+    fn drop(&mut self) {
+        self.destroy_window_while_shell_lives();
+    }
+}
+
+fn absolute(path: PathBuf) -> PathBuf {
+    std::path::absolute(&path).unwrap_or(path)
+}
+
 fn open_window(title: &str) -> Result<(Window, impl FnOnce(&Rc<Shell>))> {
     let target = Rc::new(OnceCell::<Weak<Shell>>::new());
     let handler = Rc::clone(&target);
