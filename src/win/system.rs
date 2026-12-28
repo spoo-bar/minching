@@ -14,11 +14,12 @@ pub use registry::{register_markdown, start_with_windows, wants_spelling};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
+use std::sync::Once;
 pub use trace::Trace;
 use windows::UI::ViewManagement::{UIColorType, UISettings};
 use windows::Win32::Foundation::{APPMODEL_ERROR_NO_PACKAGE, HWND, LPARAM, WPARAM};
 use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
-use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Com::{CoIncrementMTAUsage, CoTaskMemFree};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -86,6 +87,18 @@ pub fn small_icon() -> HICON {
             |icon| HICON(icon.0),
         )
     }
+}
+
+/// Keeps what background threads load of Windows until the process ends.
+///
+/// The `windows` crate remembers such components, and uses them again on other threads. Without
+/// this, Windows unloads them with the last background thread that uses COM, and the next use
+/// crashes.
+pub fn keep_components() {
+    static KEPT: Once = Once::new();
+    KEPT.call_once(|| {
+        let _ = unsafe { CoIncrementMTAUsage() };
+    });
 }
 
 /// Whether this copy is from the Microsoft Store. Windows keeps its registry entries apart, so
