@@ -212,6 +212,26 @@ pub fn links(text: &str) -> Vec<Range<usize>> {
     links
 }
 
+/// What was typed of a link that is still open at the end of `line`.
+pub fn open_link(line: &str) -> Option<&str> {
+    let mut at = 0;
+    while let Some(char) = line[at..].chars().next() {
+        at = match char {
+            '\\' => after_escape(line, at),
+            '`' => after_code(line, at),
+            '[' if line[at..].starts_with("[[") => {
+                let typed = &line[at + 2..];
+                if !typed.contains(['[', ']']) {
+                    return Some(typed);
+                }
+                after_link(line, at).max(at + 1)
+            }
+            _ => at + char.len_utf8(),
+        };
+    }
+    None
+}
+
 fn links_in_line(line: &str) -> impl Iterator<Item = Range<usize>> {
     let mut at = 0;
     std::iter::from_fn(move || {
@@ -519,6 +539,16 @@ mod tests {
             assert!(found(text).is_empty(), "{text:?}");
         }
         assert!(is_tag_name("küche") && !is_tag_name("two words") && !is_tag_name(""));
+    }
+
+    #[test]
+    fn a_link_is_open_until_its_brackets_close() {
+        assert_eq!(open_link("see [[Fl"), Some("Fl"));
+        assert_eq!(open_link("[[a]] and [["), Some(""));
+        assert_eq!(open_link("[[a [[b"), Some("b"));
+        for line in ["[[a]]", "[a", "`[[a`", "\\[[a", "[[a]", ""] {
+            assert_eq!(open_link(line), None, "{line:?}");
+        }
     }
 
     #[test]

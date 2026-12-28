@@ -6,14 +6,14 @@ use super::watch::FolderWatch;
 use crate::autosave::{Autosaver, FileEvent};
 use crate::chrome::Chrome;
 use crate::document::{Change, Document, EditKind, Selection};
-use crate::library::{Librarian, Library};
+use crate::library::{Librarian, Library, Suggestion};
 use crate::markdown::{self, Line};
 use crate::store::{self, OpenNote};
 use crate::theme::Palette;
 use ropey::Rope;
 use std::borrow::Cow;
 use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
@@ -23,6 +23,7 @@ use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_canvas::{Rect, Vector2};
+use windows_text::TextFormat;
 
 pub const FOLDER_LINK: &str = "Choose another folder";
 
@@ -192,6 +193,8 @@ pub struct App {
     words: Option<usize>,
     /// The line of the latest edit, until the caret leaves it.
     edited_line: Option<usize>,
+    /// Ways to complete the hashtag or link that is being typed, the one on the screen first.
+    suggestions: VecDeque<Suggestion>,
     search: Option<Search>,
     library: Option<Library>,
     librarian: Option<(Librarian, Receiver<Library>)>,
@@ -236,6 +239,7 @@ impl App {
             watch: None,
             words: None,
             edited_line: None,
+            suggestions: VecDeque::new(),
             search: None,
             library: None,
             librarian: None,
@@ -365,7 +369,69 @@ impl App {
         self.chrome.typed();
         self.hide_pointer();
         self.show_caret();
+        self.suggest();
         Some(edit)
+    }
+
+    /// Finds ways to complete a hashtag or link that ends at the caret and at the end of its line.
+    fn suggest(&mut self) {
+        self.suggestions.clear();
+        let Selection { anchor, head } = self.selection();
+        let line = self.text().char_to_line(head);
+        let chars = self.doc.line_range(line);
+        if self.search.is_some()
+            || self.composing.is_some()
+            || anchor != head
+            || head != chars.end
+            || self.view.is_code(line)
+        {
+            return;
+        }
+        let Some(library) = &self.library else { return };
+        let text = Cow::<str>::from(self.text().slice(chars.clone()));
+        if let Some(typed) = markdown::open_link(&text) {
+            self.suggestions = library.complete_title(typed, &self.note.path).into();
+        } else if let Some(tag) = Line::parse(&text).tags.last()
+            && tag.end == text.len()
+        {
+            let typed = &text[tag.start + 1..];
+            // Without the half of a word that is being typed, which may be saved already.
+            let mut note = self.text().clone();
+            note.remove(head - typed.chars().count()..head);
+            let library = library.with_note(&self.note.path, note.into());
+            self.suggestions = library.complete_tag(typed).into();
+        }
+    }
+
+    /// The missing part of the first suggestion, and where it goes.
+    pub fn suggested_text(&mut self) -> Option<(String, Rect, TextFormat)> {
+        let rest = self.suggestions.front()?.rest.clone();
+        let caret = self.caret();
+        let (area, format) = self.view.after_caret(&self.doc, caret)?;
+        Some((rest, area, format))
+    }
+
+    /// While something is suggested, the name of the next suggestion if there is one.
+    pub fn next_suggestion(&self) -> Option<Option<&str>> {
+        self.suggestions.front()?;
+        Some(self.suggestions.get(1).map(|next| next.name.as_str()))
+    }
+
+    /// Inserts the suggestion on the screen. `false` if there is none.
+    pub fn accept_suggestion(&mut self) -> bool {
+        let Some(suggestion) = self.suggestions.pop_front() else {
+            return false;
+        };
+        let end = self.caret().at;
+        let range = end - suggestion.replaced..end;
+        self.edit(|doc| Some(doc.replace(range, &suggestion.inserted, EditKind::Discrete)));
+        self.suggestions.clear();
+        true
+    }
+
+    pub fn dismiss_suggestions(&mut self) {
+        self.suggestions.clear();
+        self.redraw();
     }
 
     fn text_edited(&mut self, before: Rope, change: Change) -> TextEdit {
@@ -396,6 +462,7 @@ impl App {
     fn caret_moved(&mut self, upstream: bool) {
         self.upstream = upstream;
         self.goal_x = None;
+        self.suggestions.clear();
         self.redraw();
     }
 
@@ -438,6 +505,13 @@ impl App {
                 if let Some(search) = &mut self.search {
                     search.step(motion == Motion::Down, area);
                 }
+                self.redraw();
+            }
+            Action::Move {
+                motion: Motion::Down,
+                extend: false,
+            } if self.suggestions.len() > 1 => {
+                self.suggestions.rotate_left(1);
                 self.redraw();
             }
             Action::Move { motion, extend } => self.move_caret(motion, extend),
@@ -666,6 +740,7 @@ impl App {
     pub fn composition_ended(&mut self) {
         self.composing = None;
         self.close_group();
+        self.suggest();
         self.redraw();
     }
 
@@ -881,6 +956,7 @@ impl App {
         self.events.selection = true;
         self.events.layout = true;
         self.goal_x = None;
+        self.suggestions.clear();
         self.redraw();
     }
 

@@ -2,7 +2,8 @@
 //! frame, and later only those that changed.
 
 use crate::{markdown, store};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -55,6 +56,18 @@ pub struct Found {
     pub note: Arc<Entry>,
     /// Where the text matches, if the title does not.
     at: Option<Range<usize>>,
+}
+
+/// A way to complete what was typed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Suggestion {
+    /// What is still missing.
+    pub rest: String,
+    /// How many of the typed characters make way for `inserted`.
+    pub replaced: usize,
+    pub inserted: String,
+    /// All of it, to show in a hint.
+    pub name: String,
 }
 
 /// A piece of a note around a match, on one line.
@@ -131,6 +144,54 @@ impl Library {
         }
         let owned = counts.into_iter();
         owned.map(|(tag, count)| (tag.to_owned(), count)).collect()
+    }
+
+    /// Longer hashtags that start like `typed`, the most used one first.
+    pub fn complete_tag(&self, typed: &str) -> Vec<Suggestion> {
+        let typed = markdown::tag_id(typed);
+        let mut tags = self.tags(&typed);
+        tags.sort_by_key(|(_, count)| Reverse(*count));
+        let longer = tags.into_iter().filter(|(tag, _)| *tag != typed);
+        longer
+            .map(|(tag, _)| {
+                let rest = tag[typed.len()..].to_owned();
+                Suggestion {
+                    rest: rest.clone(),
+                    replaced: 0,
+                    inserted: rest,
+                    name: format!("#{tag}"),
+                }
+            })
+            .collect()
+    }
+
+    /// Titles that start like `typed`, of the notes besides the one at `open`. The one that
+    /// changed last comes first.
+    pub fn complete_title(&self, typed: &str, open: &Path) -> Vec<Suggestion> {
+        const MOST: usize = 50;
+        let length = typed.chars().count();
+        let typed = typed.to_lowercase();
+        let mut seen = HashSet::new();
+        let matching = self.notes.iter().filter(|note| {
+            let start: String = note.title.chars().take(length).collect();
+            note.path != open
+                && !note.title.contains(['[', ']'])
+                && start.to_lowercase() == typed
+                && seen.insert(&note.title_id)
+        });
+        matching
+            .take(MOST)
+            .map(|note| {
+                let rest: String = note.title.chars().skip(length).collect();
+                Suggestion {
+                    rest: rest + "]]",
+                    // With the capitals that the title has.
+                    replaced: length,
+                    inserted: format!("{}]]", note.title),
+                    name: note.title.clone(),
+                }
+            })
+            .collect()
     }
 
     /// The notes with exactly this hashtag, the one that changed last first.
@@ -409,6 +470,45 @@ mod tests {
         let excerpt = library.tagged("küche")[1].excerpt().unwrap();
         assert_eq!(&excerpt.text[excerpt.found], "#KÜCHE");
         assert!(library.tagged("code").is_empty());
+    }
+
+    #[test]
+    fn suggestions_start_like_what_was_typed() {
+        let dir = folder(&[
+            ("a.md", "# Flat meeting\n#baking #bay"),
+            ("b.md", "# Über uns\n#balcony"),
+            ("c.md", "# flat Meeting\n#Baking"),
+            ("d.md", "# Flour [old]\n#ba"),
+            ("e.md", "# Flour"),
+        ]);
+        let library = read(&dir);
+        let parts = |suggestions: Vec<Suggestion>| -> Vec<(String, String)> {
+            let parts = suggestions.into_iter();
+            parts.map(|one| (one.rest, one.name)).collect()
+        };
+        let pair = |rest: &str, name: &str| (rest.to_owned(), name.to_owned());
+        assert_eq!(
+            parts(library.complete_tag("Ba")),
+            [
+                pair("king", "#baking"),
+                pair("lcony", "#balcony"),
+                pair("y", "#bay")
+            ]
+        );
+        let none = Path::new("");
+        assert_eq!(
+            parts(library.complete_title("fl", none)),
+            [pair("at meeting]]", "Flat meeting"), pair("our]]", "Flour")]
+        );
+        assert_eq!(
+            parts(library.complete_title("ÜBER", none)),
+            [pair(" uns]]", "Über uns")]
+        );
+        assert_eq!(
+            library.complete_title("", &dir.path().join("a.md"))[0].name,
+            "Über uns"
+        );
+        assert!(library.complete_title("x", none).is_empty());
     }
 
     #[test]

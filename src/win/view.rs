@@ -544,6 +544,35 @@ impl View {
         )
     }
 
+    /// Where text that follows the caret goes: its top left, the room up to the end of the
+    /// column, and its font. `None` when out of sight.
+    pub fn after_caret(&mut self, doc: &Document, caret: Caret) -> Option<(Rect, TextFormat)> {
+        const CARET_ROOM: f32 = 2.0;
+        let (spot, x) = self.locate(doc, caret);
+        let mut visible = self.visible(doc).into_iter();
+        let (_, top) = visible.find(|(line, _)| *line == spot.line)?;
+        let line = String::from(doc.text().slice(doc.line_range(spot.line)));
+        let face = match markdown::Line::parse(&line).block {
+            markdown::Block::Heading(1) => &self.fonts.title,
+            markdown::Block::Heading(_) => &self.fonts.heading,
+            _ => &self.fonts.body,
+        };
+        let x = x + CARET_ROOM;
+        let room = (self.column() - x).max(1.0);
+        let area = Rect::from_xywh(
+            self.left() + x,
+            self.snap(top) + spot.y,
+            room,
+            face.line_height,
+        );
+        let format = face
+            .format
+            .clone()
+            .with_word_wrapping(WordWrapping::NoWrap)
+            .with_trimming(Trimming::Character);
+        Some((area, format))
+    }
+
     pub fn footer_label(&self, label: &str) -> Rect {
         let room = (self.size.x - 2.0 * 28.0).max(1.0);
         let layout = TextLayout::new(label, &self.fonts.footer, room, 20.0);

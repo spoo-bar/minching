@@ -48,6 +48,8 @@ pub enum Command {
     TakeFileEvents,
     /// The Enter key without Ctrl.
     Enter,
+    /// The Tab key without Ctrl or Shift.
+    Tab,
     Search,
     /// The Escape key.
     Back,
@@ -248,13 +250,23 @@ impl Shell {
                 Some((true, choice)) => self.follow(choice),
                 _ => self.act(Action::Insert("\n".into(), EditKind::Discrete)),
             },
+            Command::Tab => {
+                self.end_composition();
+                let done = self.with(|app| app.searching() || app.accept_suggestion());
+                if done == Some(false) {
+                    self.act(Action::Insert("\t".into(), EditKind::Typing));
+                }
+            }
             Command::Search => {
                 self.end_composition();
                 self.with(App::open_search);
             }
             Command::Back => {
                 self.end_composition();
-                self.with(App::close_search);
+                self.with(|app| {
+                    app.dismiss_suggestions();
+                    app.close_search();
+                });
             }
             Command::Choose(row) => self.follow(self.with(|app| app.choose(Some(row))).flatten()),
             Command::CtrlEnter => {
@@ -772,6 +784,9 @@ impl Shell {
         };
         let kind = match char {
             '\r' if !is_down(VK_CONTROL) => return self.queue(Command::Enter),
+            '\t' if !is_down(VK_CONTROL) && !is_down(VK_SHIFT) => {
+                return self.queue(Command::Tab);
+            }
             '\t' if !is_down(VK_CONTROL) => EditKind::Typing,
             _ if char.is_control() => return,
             _ => EditKind::Typing,

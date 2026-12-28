@@ -159,6 +159,10 @@ impl Canvas<'_> {
         } else if app.text().len_chars() == 0 {
             self.hints(app);
         }
+        if let Some((rest, area, format)) = app.suggested_text() {
+            let ink = self.paint(palette.hint, 1.0);
+            self.session.draw_text(&rest, &format, &area, ink);
+        }
         if app.focused
             && let Some(rect) = app.caret_rect()
         {
@@ -416,6 +420,15 @@ impl Canvas<'_> {
                 x: (size.x - 28.0 - width).max(end + 24.0),
                 y,
             });
+            return;
+        }
+        if app.notice().is_none()
+            && let Some(next) = app.next_suggestion()
+        {
+            let next = next.map(|name| format!("Try {}", shorten(name)));
+            let mut keys = vec![("Tab", "Complete")];
+            keys.extend(next.as_deref().map(|next| ("Down", next)));
+            self.keys(&keys, &format, palette, 1.0, |_| Vector2 { x: 28.0, y });
             return;
         }
         if opacity > 0.0
