@@ -1,4 +1,4 @@
-use crate::session::{Latency, Result, Scratch, Session};
+use crate::session::{Latency, Memory, Result, Scratch, Session};
 use crate::stats::{Comparison, median, p95};
 use crate::versus;
 use std::path::{Path, PathBuf};
@@ -95,7 +95,6 @@ fn parse_options() -> Result<Options> {
     Ok(options)
 }
 
-/// Returns whether the build passes.
 fn measure_cold(app: &Path) -> Result<bool> {
     let uptime = Duration::from_millis(unsafe { GetTickCount64() });
     let scratch = Scratch::new();
@@ -109,7 +108,6 @@ fn measure_cold(app: &Path) -> Result<bool> {
     Ok(passed)
 }
 
-/// Returns whether the build passes.
 fn measure_warm(options: &Options) -> Result<bool> {
     let scratch = Scratch::new();
     let apps: Vec<&Path> = [Some(&options.app), options.baseline.as_ref()]
@@ -123,7 +121,6 @@ fn measure_warm(options: &Options) -> Result<bool> {
 
     let mut runs: Vec<Vec<Run>> = apps.iter().map(|_| Vec::new()).collect();
     for round in 0..options.runs {
-        // A B B A: neither build always runs first, so a machine that warms up favours neither.
         let mut order: Vec<usize> = (0..apps.len()).collect();
         if round % 2 == 1 {
             order.reverse();
@@ -134,7 +131,7 @@ fn measure_warm(options: &Options) -> Result<bool> {
     }
 
     let searches = measure_search(&options.app)?;
-    let (quick_notes, [in_ram, all]) = measure_tray(&options.app, &scratch, options.runs)?;
+    let (quick_notes, memory) = measure_tray(&options.app, &scratch, options.runs)?;
 
     let new = &runs[0];
     print_header();
@@ -152,10 +149,11 @@ fn measure_warm(options: &Options) -> Result<bool> {
         print_row("P5", "key press in search, 5,000 notes", 50.0, &searches),
     ];
     println!(
-        "\nP7, memory in the tray: {in_ram:.1} MB in RAM, {all:.1} MB with what Windows moved \
+        "\nP7, memory in the tray: {:.1} MB in RAM, {:.1} MB with what Windows moved \
          out of it. The target is 50 MB.\n\nMedian and p95 are until \
          the frame is on the screen. A missed target does not fail. A median over {HARD_LIMIT} ms \
-         does."
+         does.",
+        memory.in_ram, memory.all,
     );
 
     let within_baseline = match runs.get(1) {
@@ -181,8 +179,7 @@ fn measure_run(app: &Path, scratch: &Scratch) -> Result<Run> {
     })
 }
 
-/// The latency of quick notes, and the median memory in the tray before them.
-fn measure_tray(app: &Path, scratch: &Scratch, runs: usize) -> Result<(Vec<Latency>, [f64; 2])> {
+fn measure_tray(app: &Path, scratch: &Scratch, runs: usize) -> Result<(Vec<Latency>, Memory)> {
     let mut quick_notes = Vec::new();
     let (mut in_ram, mut all) = (Vec::new(), Vec::new());
     for _ in 0..runs {
@@ -190,11 +187,15 @@ fn measure_tray(app: &Path, scratch: &Scratch, runs: usize) -> Result<(Vec<Laten
         session.wait_until_ready()?;
         session.close_to_tray()?;
         let memory = session.memory()?;
-        in_ram.push(memory.0);
-        all.push(memory.1);
+        in_ram.push(memory.in_ram);
+        all.push(memory.all);
         quick_notes.push(session.quick_note()?);
     }
-    Ok((quick_notes, [median(&in_ram), median(&all)]))
+    let memory = Memory {
+        in_ram: median(&in_ram),
+        all: median(&all),
+    };
+    Ok((quick_notes, memory))
 }
 
 fn measure_search(app: &Path) -> Result<Vec<Latency>> {
@@ -210,7 +211,6 @@ fn print_header() {
     println!("|---|---|---:|---:|---:|---:|---|---:|");
 }
 
-/// Returns whether the median keeps the hard limit.
 fn print_row(id: &str, what: &str, target: f64, latencies: &[Latency]) -> bool {
     let composed: Vec<_> = latencies.iter().map(|latency| latency.composed).collect();
     let presented: Vec<_> = latencies.iter().map(|latency| latency.presented).collect();
@@ -231,8 +231,6 @@ fn print_row(id: &str, what: &str, target: f64, latencies: &[Latency]) -> bool {
     on_screen <= HARD_LIMIT
 }
 
-/// Returns whether the new build is fast enough. Compares `presented`, because `composed` waits
-/// for the screen's next refresh and would hide small changes.
 fn print_comparison(new: &[Run], baseline: &[Run]) -> bool {
     let first_frame = |run: &Run| run.first_frame.presented;
     let keys = |run: &Run| {

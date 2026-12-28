@@ -19,7 +19,6 @@ struct Showing {
 }
 
 impl Chrome {
-    /// With `reduced_motion` it appears and disappears without a fade.
     pub fn new(reduced_motion: bool) -> Self {
         Self {
             fade: if reduced_motion { Duration::ZERO } else { FADE },
@@ -27,12 +26,15 @@ impl Chrome {
             showing: None,
         }
     }
+
     pub fn mouse_moved(&mut self, now: Instant) {
         self.show(now, now + VISIBLE_FOR);
     }
+
     pub fn typed(&mut self) {
         self.showing = None;
     }
+
     pub fn set_pinned(&mut self, pinned: bool, now: Instant) {
         if pinned && !self.pinned {
             self.show(now, now);
@@ -45,7 +47,7 @@ impl Chrome {
         }
         self.pinned = pinned;
     }
-    /// 0.0 is hidden and 1.0 is fully visible.
+
     pub fn opacity(&self, now: Instant) -> f32 {
         let Some(showing) = self.showing else {
             return 0.0;
@@ -60,7 +62,7 @@ impl Chrome {
             risen(showing.until) * (1.0 - self.progress(showing.until, now))
         }
     }
-    /// When to draw next. `None` means nothing changes until the next input, so the app sleeps.
+
     pub fn next_change(&self, now: Instant) -> Option<Instant> {
         let showing = self.showing?;
         let stays = self.stays(showing, now);
@@ -87,9 +89,11 @@ impl Chrome {
             },
         });
     }
+
     fn stays(&self, showing: Showing, now: Instant) -> bool {
         self.pinned || now < showing.until
     }
+
     fn progress(&self, start: Instant, now: Instant) -> f32 {
         let elapsed = now.saturating_duration_since(start);
         if elapsed >= self.fade {
@@ -107,6 +111,7 @@ mod tests {
     fn ms(ms: u64) -> Duration {
         Duration::from_millis(ms)
     }
+
     fn assert_near(actual: f32, expected: f32) {
         assert!((actual - expected).abs() < 0.001, "{actual} {expected}");
     }

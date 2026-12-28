@@ -1,5 +1,3 @@
-"""Draws every size of the app icon from its SVGs. Needs: pip install pillow resvg-py"""
-
 from io import BytesIO
 from pathlib import Path
 
@@ -10,7 +8,6 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def draw(size):
-    # The stars, wings and antennae blur at small sizes, so those have a simpler drawing.
     name = "minchu-small.svg" if size <= 24 else "minchu.svg"
     svg = (ROOT / "assets" / name).read_text(encoding="utf-8")
     png = resvg_py.svg_to_bytes(svg_string=svg, width=size, height=size)

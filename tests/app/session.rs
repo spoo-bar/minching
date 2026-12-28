@@ -16,7 +16,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 pub const PATIENCE: Duration = Duration::from_secs(10);
 const QUIET: Duration = Duration::from_millis(300);
@@ -70,7 +70,6 @@ impl Folders {
     }
 }
 
-/// Waits until the file is gone.
 pub fn expect_gone(path: &Path) {
     let deadline = Instant::now() + PATIENCE;
     while path.exists() {
@@ -101,7 +100,6 @@ pub fn command(folders: &Folders) -> Command {
     command
 }
 
-/// The window in a trace line.
 pub fn handle(line: &str) -> HWND {
     HWND(line.parse::<usize>().unwrap() as *mut c_void)
 }
@@ -116,7 +114,6 @@ pub struct Session {
 }
 
 impl Session {
-    /// Starts the app and waits until it has the keyboard focus and is ready for everything.
     pub fn launch(folders: &Folders) -> Self {
         Self::start(folders, false, None)
     }
@@ -125,14 +122,12 @@ impl Session {
         Self::start(folders, false, Some(argument.as_ref()))
     }
 
-    /// Starts the app only for a quick note, as the jump list does.
     pub fn launch_quick_note(folders: &Folders) -> Self {
         let session = Self::start(folders, true, Some(Path::new("--quick")));
         session.expect_visible(session.quick, true);
         session
     }
 
-    /// Starts the app as Windows does, without a window.
     pub fn launch_in_tray(folders: &Folders) -> Self {
         Self::start(folders, true, None)
     }
@@ -157,7 +152,6 @@ impl Session {
                 }
             }
         });
-        // From here on, dropping the session ends the app.
         let mut session = Self {
             app,
             lines,
@@ -179,14 +173,12 @@ impl Session {
         session
     }
 
-    /// Opens a file as a double click does while Minchu runs, and waits until it is there.
     pub fn open(&self, folders: &Folders, path: &Path) {
         let mut second = command(folders).arg(path).spawn().unwrap();
         assert!(second.wait().unwrap().success());
         self.wait_until_idle();
     }
 
-    /// Waits for a trace line that starts with `prefix`, and returns the rest of it.
     pub fn expect_line(&self, prefix: &str) -> String {
         let deadline = Instant::now() + PATIENCE;
         loop {
@@ -241,7 +233,6 @@ impl Session {
         let [mut created, mut ended, mut kernel, mut user] = [FILETIME::default(); 4];
         unsafe { GetProcessTimes(process, &mut created, &mut ended, &mut kernel, &mut user) }
             .expect("no processor time for the app");
-        // In steps of 100 ns.
         let ticks =
             |time: FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
         Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
@@ -274,7 +265,6 @@ impl Session {
         }
     }
 
-    /// Presses the keys that open a quick note from any app, and waits for its window.
     pub fn open_quick_note(&self) {
         let keys = [VK_CONTROL, VK_MENU, VK_N];
         let down = keys.map(|code| key(code, 0, KEYBD_EVENT_FLAGS(0)));
@@ -307,7 +297,6 @@ impl Session {
         assert_eq!(sent as usize, inputs.len(), "Windows refused the input");
     }
 
-    /// Types any text, whatever the keyboard layout. A newline is the Enter key.
     pub fn type_text(&self, text: &str) {
         for char in text.chars() {
             if char == '\n' {
@@ -343,7 +332,6 @@ impl Session {
         self.send(&Vec::from_iter(down.chain(up)));
     }
 
-    /// Moves the mouse to a point in the window, in DIPs from the top left.
     pub fn move_mouse(&self, x: f32, y: f32) {
         let scale = self.scale();
         let mut point = POINT {
@@ -385,19 +373,16 @@ impl Session {
         self.send(&click.repeat(count));
     }
 
-    /// In DIPs.
-    /// Waits until a menu is open.
     pub fn expect_menu(&self) {
         let deadline = Instant::now() + PATIENCE;
-        // This is the class of all menus.
-        while unsafe { FindWindowW(w!("#32768"), None) }.is_err() {
+        const MENU_CLASS: PCWSTR = w!("#32768");
+        while unsafe { FindWindowW(MENU_CLASS, None) }.is_err() {
             assert!(Instant::now() < deadline, "no menu opened");
             thread::sleep(Duration::from_millis(10));
         }
         thread::sleep(QUIET);
     }
 
-    /// What Minchu tells Windows about a point, such as `HTMAXBUTTON`.
     pub fn hit_test(&self, x: f32, y: f32) -> u32 {
         let scale = self.scale();
         let mut point = POINT {
@@ -433,7 +418,6 @@ impl Session {
             .expect("the window did not move");
     }
 
-    /// Presses Alt+F4, which waits its turn behind the keys pressed before it.
     pub fn ask_to_close(&self) {
         self.press(&[VK_MENU, VK_F4]);
     }
@@ -454,7 +438,6 @@ impl Session {
         }
     }
 
-    /// Closes the window, and then quits, because Minchu goes on running in the tray.
     pub fn close(self) {
         self.ask_to_close();
         self.expect_visible(self.window, false);

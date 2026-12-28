@@ -1,11 +1,9 @@
-//! The jump list, which Windows shows for the taskbar icon.
-
 use super::system::Trace;
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::SystemTime;
 use windows::Win32::Foundation::PROPERTYKEY;
@@ -24,7 +22,6 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{GUID, HSTRING, Interface, Result, w};
 
-/// How many recent notes the list has.
 pub const RECENT: usize = 5;
 
 const PKEY_TITLE: PROPERTYKEY = PROPERTYKEY {
@@ -39,7 +36,6 @@ pub struct RecentNote {
     pub modified: SystemTime,
 }
 
-/// Writes the list on a thread of its own, because Windows stores it in a file.
 pub struct JumpList {
     options: String,
     trace: Option<Trace>,
@@ -47,7 +43,6 @@ pub struct JumpList {
 }
 
 impl JumpList {
-    /// `options` go before the arguments of every row, so that it finds this Minchu.
     pub fn new(options: String, trace: Option<Trace>) -> Self {
         Self {
             options,
@@ -60,30 +55,31 @@ impl JumpList {
         let writer = self.writer.get_or_init(|| {
             let (sender, inbox) = mpsc::channel::<Vec<RecentNote>>();
             let (options, trace) = (self.options.clone(), self.trace);
-            thread::spawn(move || {
-                let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-                let mut removed = HashMap::new();
-                let mut shown = None;
-                while let Ok(mut notes) = inbox.recv() {
-                    notes = inbox.try_iter().last().unwrap_or(notes);
-                    if shown.as_ref() == Some(&notes) {
-                        continue;
-                    }
-                    if let Ok(titles) = write(&options, &notes, &mut removed)
-                        && let Some(trace) = &trace
-                    {
-                        trace.line(format_args!("jump {}", titles.join("|")));
-                    }
-                    shown = Some(notes);
-                }
-            });
+            thread::spawn(move || keep_writing(&options, trace, &inbox));
             sender
         });
         let _ = writer.send(notes);
     }
 }
 
-/// Returns the titles of the notes that the list has now.
+fn keep_writing(options: &str, trace: Option<Trace>, inbox: &Receiver<Vec<RecentNote>>) {
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let mut removed = HashMap::new();
+    let mut shown = None;
+    while let Ok(notes) = inbox.recv() {
+        let notes = inbox.try_iter().last().unwrap_or(notes);
+        if shown.as_ref() == Some(&notes) {
+            continue;
+        }
+        if let Ok(titles) = write(options, &notes, &mut removed)
+            && let Some(trace) = trace
+        {
+            trace.line(format_args!("jump {}", titles.join("|")));
+        }
+        shown = Some(notes);
+    }
+}
+
 fn write(
     options: &str,
     notes: &[RecentNote],
@@ -94,15 +90,9 @@ fn write(
             CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)?;
         let mut slots = 0;
         let gone: IObjectArray = list.BeginList(&mut slots)?;
-        // Windows refuses a list with a row that the user has just removed. It comes back once
-        // the note has changed.
+        // Windows refuses a list with a row that the user has just removed.
         for index in 0..gone.GetCount()? {
-            let link: IShellLinkW = gone.GetAt(index)?;
-            let mut text = [0u16; 2048];
-            link.GetArguments(&mut text)?;
-            let end = text.iter().position(|&unit| unit == 0).unwrap_or(0);
-            let arguments = String::from_utf16_lossy(&text[..end]);
-            removed.insert(arguments, SystemTime::now());
+            removed.insert(arguments_of(&gone.GetAt(index)?)?, SystemTime::now());
         }
         let recent: IObjectCollection =
             CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)?;
@@ -127,6 +117,13 @@ fn write(
         list.CommitList()?;
         Ok(titles)
     }
+}
+
+fn arguments_of(link: &IShellLinkW) -> Result<String> {
+    let mut text = [0u16; 2048];
+    unsafe { link.GetArguments(&mut text) }?;
+    let end = text.iter().position(|&unit| unit == 0).unwrap_or(0);
+    Ok(String::from_utf16_lossy(&text[..end]))
 }
 
 fn link(title: &str, arguments: &str) -> Result<IShellLinkW> {
@@ -155,8 +152,7 @@ fn link(title: &str, arguments: &str) -> Result<IShellLinkW> {
     }
 }
 
-/// A path as one argument of a command line. Windows allows no quotes in paths, but a backslash
-/// before the closing quote would escape it.
+/// Windows allows no quotes in paths, but a backslash before the closing quote would escape it.
 pub fn quoted(path: &Path) -> String {
     let path = path.display().to_string();
     let end = if path.ends_with('\\') { "\\" } else { "" };

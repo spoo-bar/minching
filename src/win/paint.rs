@@ -3,7 +3,8 @@ use super::frame::{self, BUTTONS};
 use super::paragraph::{Checkbox, Paragraph};
 use super::search::{ROW_LINE, ROW_PADDING, Row};
 use super::system;
-use super::view::LINE_HEIGHT;
+use super::view::{FOOTER_HEIGHT, FOOTER_MARGIN, LINE_HEIGHT};
+use crate::date::Date;
 use crate::theme::{Palette, Rgb};
 use std::cell::RefCell;
 use std::ops::Range;
@@ -17,21 +18,22 @@ use windows::core::{Interface, Result};
 use windows_canvas::{
     Bitmap, Brush, ColorF, DrawingSession, GpuDevice, Rect, RoundedRect, SwapChain, Vector2,
 };
-use windows_text::{FontWeight, TextFormat, TextLayout};
+use windows_text::{FontWeight, TextLayout};
 
-/// Fluent's radius for controls inside a window.
 const CORNER: f32 = 4.0;
-/// Windows shows every Close button like this under the mouse, in both modes.
 const CLOSE_FILL: Rgb = Rgb(0xC4, 0x2B, 0x1C);
 const CLOSE_INK: Rgb = Rgb(0xFF, 0xFF, 0xFF);
 const PARAGRAPH_GAP: f32 = 14.0;
-/// Between a key and what it does, and between that and the next key.
 const AFTER_KEY: f32 = 7.0;
 const BETWEEN: f32 = 14.0;
 const GENERAL_KEYS: [(&str, &str); 2] = [("Ctrl K", "Find or create"), ("Ctrl D", "Today")];
 
-/// The wave below misspelled words, with the colour and scale that it was made for.
 type Wave = ((Rgb, f32), Bitmap);
+
+pub enum Presented {
+    OnScreen,
+    DeviceLost,
+}
 
 pub struct Painter {
     chain: SwapChain,
@@ -46,7 +48,6 @@ impl Painter {
         // SAFETY: the shell drops its painter when the window is destroyed.
         let mut chain =
             unsafe { device.create_swap_chain_for_hwnd(hwnd.0, width.max(1), height.max(1))? };
-        // Otherwise Alt+Enter switches to exclusive full screen, which is meant for games.
         let factory: IDXGIFactory = device.dxgi_factory().cast()?;
         unsafe { factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER)? };
         let dpi = frame::scale(hwnd) * 96.0;
@@ -67,8 +68,7 @@ impl Painter {
         Ok(self)
     }
 
-    /// Draws and presents one frame. `false` means the graphics device was lost.
-    pub fn draw(&mut self, app: &mut App) -> Result<bool> {
+    pub fn draw(&mut self, app: &mut App) -> Result<Presented> {
         let session = self.chain.begin_draw()?;
         let canvas = Canvas {
             session: &session,
@@ -84,7 +84,11 @@ impl Painter {
         }
         canvas.footer(app, opacity);
         drop(session);
-        self.chain.present()
+        Ok(if self.chain.present()? {
+            Presented::OnScreen
+        } else {
+            Presented::DeviceLost
+        })
     }
 }
 
@@ -95,7 +99,6 @@ fn color(Rgb(r, g, b): Rgb, opacity: f32) -> ColorF {
     }
 }
 
-/// A wave as wide as the text column, in premultiplied BGRA, with its size in pixels.
 fn wave_pixels(Rgb(red, green, blue): Rgb, scale: f32) -> (Vec<u8>, u32, u32) {
     const WIDTH: f32 = 640.0;
     const HEIGHT: f32 = 4.0;
@@ -108,7 +111,6 @@ fn wave_pixels(Rgb(red, green, blue): Rgb, scale: f32) -> (Vec<u8>, u32, u32) {
     for row in 0..height {
         for column in 0..width {
             let (x, y) = ((column as f32 + 0.5) / scale, (row as f32 + 0.5) / scale);
-            // It goes up and down by 2 at 45 degrees.
             let line = 1.0 + (x % 4.0 - 2.0).abs();
             let distance = (y - line).abs() * std::f32::consts::FRAC_1_SQRT_2;
             let covered = ((STROKE / 2.0 - distance) * scale + 0.5).clamp(0.0, 1.0);
@@ -119,7 +121,6 @@ fn wave_pixels(Rgb(red, green, blue): Rgb, scale: f32) -> (Vec<u8>, u32, u32) {
     (pixels, width, height)
 }
 
-/// A title that leaves room for the rest of the footer.
 fn shorten(title: &str) -> String {
     const LONGEST: usize = 40;
     if title.chars().count() <= LONGEST {
@@ -134,6 +135,29 @@ fn notes(count: usize) -> String {
         1 => "1 note".into(),
         count => format!("{count} notes"),
     }
+}
+
+fn row_texts(row: &Row, today: Date) -> (String, String) {
+    match row {
+        Row::Note(found) => {
+            let date = system::local_date(found.note.modified);
+            (found.note.title.clone(), date.label(today))
+        }
+        Row::Tag(tag, count) => (format!("#{tag}"), notes(*count)),
+        Row::CreateTagged(tag) => (format!("New note with #{tag}"), "Ctrl Enter".into()),
+        Row::Delete(title) => (
+            format!("Delete \u{201c}{title}\u{201d}"),
+            "To the Recycle Bin".into(),
+        ),
+        Row::Create(title) => (
+            format!("Create \u{201c}{title}\u{201d}"),
+            "Ctrl Enter".into(),
+        ),
+    }
+}
+
+fn key_layout(text: &str, app: &App) -> TextLayout {
+    TextLayout::new(text, &app.view().fonts().footer, 1000.0, FOOTER_HEIGHT)
 }
 
 fn set_brush(
@@ -220,8 +244,8 @@ impl Canvas<'_> {
         Ok(())
     }
 
-    /// Marks misspelled words. A picture of the wave is much faster to draw than its many lines.
     fn waves(&self, words: &[Rect], palette: Palette) -> Result<()> {
+        const BELOW_BASELINE: f32 = 1.5;
         let mut wave = self.wave.borrow_mut();
         let key = (palette.accent, self.scale);
         let picture = match &mut *wave {
@@ -232,7 +256,6 @@ impl Canvas<'_> {
                 &mut wave.insert((key, picture)).1
             }
         };
-        const BELOW_BASELINE: f32 = 1.5;
         let snap = |dips: f32| (dips * self.scale).round() / self.scale;
         let (width, height) = (picture.width() / self.scale, picture.height() / self.scale);
         for word in words {
@@ -309,7 +332,6 @@ impl Canvas<'_> {
                 x: area.left + x,
                 y: area.top + y,
             };
-            // The accent has enough contrast with the page, so the page's colour is readable on it.
             let tick = self.paint(palette.page, 1.0);
             let corner = point(8.5, 13.5);
             self.session.draw_line(point(5.0, 10.0), corner, tick, 1.5);
@@ -343,22 +365,7 @@ impl Canvas<'_> {
                 self.session
                     .fill_rounded_rect(&RoundedRect::uniform(mark, MARK.x / 2.0), ink);
             }
-            let (label, note) = match row {
-                Row::Note(found) => {
-                    let date = system::local_date(found.note.modified);
-                    (found.note.title.clone(), date.label(today))
-                }
-                Row::Tag(tag, count) => (format!("#{tag}"), notes(*count)),
-                Row::CreateTagged(tag) => (format!("New note with #{tag}"), "Ctrl Enter".into()),
-                Row::Delete(title) => {
-                    let label = format!("Delete \u{201c}{title}\u{201d}");
-                    (label, "To the Recycle Bin".into())
-                }
-                Row::Create(title) => {
-                    let label = format!("Create \u{201c}{title}\u{201d}");
-                    (label, "Ctrl Enter".into())
-                }
-            };
+            let (label, note) = row_texts(row, today);
             let left = rect.left + ROW_PADDING.x;
             let right = rect.right - ROW_PADDING.x;
             let top = rect.top + ROW_PADDING.y;
@@ -452,59 +459,68 @@ impl Canvas<'_> {
         }
     }
 
-    /// Shows what keys do, on one line that starts where `place` puts a line of that width.
-    /// Returns where it ends.
     fn keys(
         &self,
         keys: &[(&str, &str)],
-        format: &TextFormat,
-        palette: Palette,
+        app: &App,
         opacity: f32,
         place: impl FnOnce(f32) -> Vector2,
     ) -> f32 {
-        let parts = keys.iter().flat_map(|&(key, action)| {
-            [
-                (key, palette.text, AFTER_KEY),
-                (action, palette.hint, BETWEEN),
-            ]
-        });
-        let parts: Vec<_> = parts
-            .map(|(text, ink, gap)| {
-                let layout = TextLayout::new(text, format, 1000.0, 20.0);
-                let width = layout.metrics().width;
-                (layout, ink, width, gap)
+        struct Part {
+            layout: TextLayout,
+            ink: Rgb,
+            width: f32,
+            gap: f32,
+        }
+        let palette = app.palette;
+        let part = |text, ink, gap| {
+            let layout = key_layout(text, app);
+            let width = layout.metrics().width;
+            Part {
+                layout,
+                ink,
+                width,
+                gap,
+            }
+        };
+        let parts: Vec<_> = keys
+            .iter()
+            .flat_map(|&(key, action)| {
+                [
+                    part(key, palette.text, AFTER_KEY),
+                    part(action, palette.hint, BETWEEN),
+                ]
             })
             .collect();
-        let width: f32 = parts.iter().map(|(_, _, width, gap)| width + gap).sum();
-        let width = width - BETWEEN;
+        let width = parts.iter().map(|part| part.width + part.gap).sum::<f32>() - BETWEEN;
         let mut at = place(width);
         let behind = Rect::from_xywh(at.x - 8.0, at.y - 4.0, width + 16.0, 28.0);
         self.session
             .fill_rect(&behind, self.paint(palette.page, opacity));
-        for (layout, ink, width, gap) in &parts {
-            let ink = self.paint(*ink, opacity);
-            self.session.draw_text_layout(at, layout, ink);
-            at.x += width + gap;
+        for part in &parts {
+            let ink = self.paint(part.ink, opacity);
+            self.session.draw_text_layout(at, &part.layout, ink);
+            at.x += part.width + part.gap;
         }
         at.x - BETWEEN
     }
 
-    /// Shows keys at the right end of the footer. Leaves out the last ones that do not fit after
-    /// `end`, where the left part ends.
-    fn keys_at_right(
-        &self,
-        keys: &[(&str, &str)],
-        format: &TextFormat,
-        app: &App,
-        opacity: f32,
-        end: f32,
-    ) {
-        let size = app.view().size();
-        let room = size.x - 28.0 - (end + 24.0);
+    fn keys_at_left(&self, keys: &[(&str, &str)], app: &App, opacity: f32) -> f32 {
+        let place = Vector2 {
+            x: FOOTER_MARGIN,
+            y: app.view().footer_top(),
+        };
+        self.keys(keys, app, opacity, |_| place)
+    }
+
+    fn keys_at_right(&self, keys: &[(&str, &str)], app: &App, opacity: f32, end: f32) {
+        let right = app.view().size().x - FOOTER_MARGIN;
+        let room = right - (end + 24.0);
         let width = |keys: &[(&str, &str)]| -> f32 {
             let texts = keys.iter().flat_map(|&(key, action)| [key, action]);
-            let widths = texts.map(|text| TextLayout::new(text, format, 1000.0, 20.0));
-            let texts: f32 = widths.map(|layout| layout.metrics().width).sum();
+            let texts: f32 = texts
+                .map(|text| key_layout(text, app).metrics().width)
+                .sum();
             texts + keys.len() as f32 * (AFTER_KEY + BETWEEN) - BETWEEN
         };
         let fitting = (1..=keys.len())
@@ -512,69 +528,63 @@ impl Canvas<'_> {
             .find(|&count| width(&keys[..count]) <= room);
         if let Some(count) = fitting {
             let place = |width| Vector2 {
-                x: size.x - 28.0 - width,
-                y: size.y - 40.0,
+                x: right - width,
+                y: app.view().footer_top(),
             };
-            self.keys(&keys[..count], format, app.palette, opacity, place);
+            self.keys(&keys[..count], app, opacity, place);
         }
     }
 
     fn footer(&self, app: &mut App, opacity: f32) {
-        let palette = app.palette;
-        let offers_folder = app.offers_folder();
-        let format = app.view().fonts().footer.clone();
-        let size = app.view().size();
-        let y = size.y - 40.0;
-        if app.is_quick && app.notice().is_none() {
-            let keys = [("Esc", "Save and close")];
-            let end = self.keys(&keys, &format, palette, 1.0, |_| Vector2 { x: 28.0, y });
-            self.keys_at_right(&[("Ctrl O", "Open full size")], &format, app, 1.0, end);
-            return;
-        }
-        if app.searching() && app.notice().is_none() {
-            let keys = [("Enter", "Open"), ("Esc", "Back to your note")];
-            let end = self.keys(&keys, &format, palette, 1.0, |_| Vector2 { x: 28.0, y });
+        if let Some(notice) = app.notice() {
+            self.footer_label(app, &notice, app.palette.text, 1.0);
+        } else if app.is_quick {
+            let end = self.keys_at_left(&[("Esc", "Save and close")], app, 1.0);
+            self.keys_at_right(&[("Ctrl O", "Open full size")], app, 1.0, end);
+        } else if app.searching() {
+            let end =
+                self.keys_at_left(&[("Enter", "Open"), ("Esc", "Back to your note")], app, 1.0);
             let keys = [("#", "Browse hashtags"), ("Ctrl D", "Today")];
-            self.keys_at_right(&keys, &format, app, 1.0, end);
-            return;
-        }
-        if app.notice().is_none()
-            && let Some(next) = app.next_suggestion()
-        {
+            self.keys_at_right(&keys, app, 1.0, end);
+        } else if let Some(next) = app.next_suggestion() {
             let next = next.map(|name| format!("Try {}", shorten(name)));
             let mut keys = vec![("Tab", "Complete")];
             keys.extend(next.as_deref().map(|next| ("Down", next)));
-            self.keys(&keys, &format, palette, 1.0, |_| Vector2 { x: 28.0, y });
-            return;
+            self.keys_at_left(&keys, app, 1.0);
+        } else if opacity > 0.0 {
+            self.note_footer(app, opacity);
         }
-        if opacity > 0.0
-            && app.notice().is_none()
-            && let Some(target) = app.target_at_caret()
-        {
+    }
+
+    fn note_footer(&self, app: &mut App, opacity: f32) {
+        let end = if let Some(target) = app.target_at_caret() {
             let action = match target {
                 Target::Tag(tag, count) => format!("{} with #{tag}", notes(count)),
                 Target::Note(title) => format!("Open {}", shorten(&title)),
                 Target::NoNote(title) => format!("Create {}", shorten(&title)),
             };
-            let keys = [("Ctrl Enter", action.as_str())];
-            let end = self.keys(&keys, &format, palette, opacity, |_| Vector2 { x: 28.0, y });
-            self.keys_at_right(&GENERAL_KEYS, &format, app, opacity, end);
-            return;
-        }
-        let (label, ink, opacity) = if let Some(notice) = app.notice() {
-            (notice, palette.text, 1.0)
-        } else if opacity == 0.0 {
-            return;
-        } else if offers_folder {
-            (FOLDER_LINK.into(), palette.text, opacity)
+            self.keys_at_left(&[("Ctrl Enter", &action)], app, opacity)
+        } else if app.offers_folder() {
+            let label = self.footer_label(app, FOLDER_LINK, app.palette.text, opacity);
+            let y = app.view().snap(label.bottom - 3.0);
+            let underline = Rect::from_xywh(label.left, y, label.width(), 1.0);
+            let ink = self.paint(app.palette.hint, opacity);
+            self.session.fill_rect(&underline, ink);
+            self.extend_with_way_back(app, opacity, label.right)
         } else {
             let label = match app.word_count() {
                 1 => "1 word".into(),
                 count => format!("{count} words"),
             };
-            (label, palette.hint, opacity)
+            let label = self.footer_label(app, &label, app.palette.hint, opacity);
+            self.extend_with_way_back(app, opacity, label.right)
         };
-        let rect = app.view().footer_label(&label);
+        self.keys_at_right(&GENERAL_KEYS, app, opacity, end);
+    }
+
+    fn footer_label(&self, app: &App, label: &str, ink: Rgb, opacity: f32) -> Rect {
+        const ROUNDING_SLACK: f32 = 1.0;
+        let rect = app.view().footer_label(label);
         let behind = Rect::new(
             rect.left - 8.0,
             rect.top - 4.0,
@@ -582,30 +592,27 @@ impl Canvas<'_> {
             rect.bottom + 4.0,
         );
         self.session
-            .fill_rect(&behind, self.paint(palette.page, opacity));
-        let ink = self.paint(ink, opacity);
-        let font = &app.view().fonts().footer;
-        // Rounded up, because a label measured to fit exactly could still be cut short.
+            .fill_rect(&behind, self.paint(app.palette.page, opacity));
         let room = Rect {
-            right: rect.right.ceil() + 1.0,
+            right: rect.right.ceil() + ROUNDING_SLACK,
             ..rect
         };
-        self.session.draw_text(&label, font, &room, ink);
-        if opacity > 0.0 && app.notice().is_none() {
-            let mut end = rect.right;
-            let day = app.earlier_day().map(|title| ("Alt Up", title));
-            let back = || app.previous_title().map(|title| ("Alt Left", title));
-            if let Some((key, title)) = day.or_else(back) {
-                let x = end + 24.0;
-                let keys = [(key, &*shorten(&title))];
-                end = self.keys(&keys, &format, palette, opacity, |_| Vector2 { x, y });
-            }
-            self.keys_at_right(&GENERAL_KEYS, &format, app, opacity, end);
-        }
-        if offers_folder {
-            let y = app.view().snap(rect.bottom - 3.0);
-            let underline = Rect::from_xywh(rect.left, y, rect.width(), 1.0);
-            self.session.fill_rect(&underline, ink);
-        }
+        let font = &app.view().fonts().footer;
+        self.session
+            .draw_text(label, font, &room, self.paint(ink, opacity));
+        rect
+    }
+
+    fn extend_with_way_back(&self, app: &App, opacity: f32, end: f32) -> f32 {
+        let day = app.earlier_day().map(|title| ("Alt Up", title));
+        let back = || app.previous_title().map(|title| ("Alt Left", title));
+        let Some((key, title)) = day.or_else(back) else {
+            return end;
+        };
+        let place = Vector2 {
+            x: end + 24.0,
+            y: app.view().footer_top(),
+        };
+        self.keys(&[(key, &shorten(&title))], app, opacity, |_| place)
     }
 }
