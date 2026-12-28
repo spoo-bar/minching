@@ -1,0 +1,29 @@
+# Copy this to .github/workflows/verify-minchu.yml on your own branch, and remove it again
+# before review. SKILL.md, "Without a Windows desktop", has the steps.
+name: Verify Minchu
+
+on: push
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-minchu-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --bin minchu
+      - run: .\.claude\skills\verify-minchu\replay.ps1
+        shell: pwsh
+        timeout-minutes: 10
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: verify-minchu
+          path: target/verify-minchu/evidence
