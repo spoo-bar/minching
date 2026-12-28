@@ -3,19 +3,20 @@ use crate::theme::{AccentShades, Mode, Rgb};
 use std::ffi::OsString;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
-use std::os::windows::ffi::OsStringExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::UI::ViewManagement::{UIColorType, UISettings};
 use windows::Win32::Foundation::{
-    E_ABORT, ERROR_ALREADY_EXISTS, FILETIME, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND,
-    LPARAM, SYSTEMTIME, WPARAM,
+    APPMODEL_ERROR_NO_PACKAGE, E_ABORT, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, FILETIME,
+    GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, SYSTEMTIME, WPARAM,
 };
 use windows::Win32::Globalization::{
     ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx, GetLocaleInfoEx, GetUserDefaultUILanguage,
     LCIDToLocaleName, LOCALE_SMONTHDAY,
 };
 use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
@@ -26,6 +27,9 @@ use windows::Win32::System::Memory::{
 };
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::Performance::QueryPerformanceCounter;
+use windows::Win32::System::Registry::{
+    HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW,
+};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::UI::Shell::{
@@ -35,9 +39,10 @@ use windows::Win32::UI::Shell::{
     SHGetKnownFolderPath, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, HWND_BROADCAST, ICON_BIG, IDYES, LoadIconW, MB_DEFBUTTON2,
+    ASFW_ANY, AllowSetForegroundWindow, GetSystemMetrics, HICON, HWND_BROADCAST, ICON_BIG,
+    IDI_APPLICATION, IDYES, IMAGE_ICON, LR_SHARED, LoadIconW, LoadImageW, MB_DEFBUTTON2,
     MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW, PostMessageW,
-    RegisterWindowMessageW, SendMessageW, WM_SETICON,
+    RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SendMessageW, WM_SETICON,
 };
 use windows::core::{Error, GUID, HSTRING, PCWSTR, PWSTR, Result, h, w};
 
@@ -83,6 +88,52 @@ pub fn set_window_icon(window: HWND) {
             SendMessageW(window, WM_SETICON, Some(big), Some(LPARAM(icon.0 as isize)));
         }
     }
+}
+
+/// The icon of the exe at the size that the tray uses. The test binaries get a general one.
+pub fn small_icon() -> HICON {
+    unsafe {
+        let own = GetModuleHandleW(None).ok().and_then(|module| {
+            let (width, height) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+            let name = PCWSTR(std::ptr::without_provenance(1));
+            let shared = LR_SHARED;
+            LoadImageW(Some(module.into()), name, IMAGE_ICON, width, height, shared).ok()
+        });
+        own.map_or_else(
+            || LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+            |icon| HICON(icon.0),
+        )
+    }
+}
+
+/// Lets Windows start Minching without a window when the user signs in, or stops that.
+pub fn start_with_windows(start: bool) -> Result<()> {
+    const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+    const NAME: PCWSTR = w!("Minching");
+    unsafe {
+        if !start {
+            let result = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME);
+            return match result {
+                ERROR_FILE_NOT_FOUND => Ok(()),
+                result => result.ok(),
+            };
+        }
+        let exe = std::env::current_exe()?;
+        let command: Vec<u16> = std::iter::once(u16::from(b'"'))
+            .chain(exe.as_os_str().encode_wide())
+            .chain("\" --tray\0".encode_utf16())
+            .collect();
+        let size = size_of_val(&command[..]) as u32;
+        let data = Some(command.as_ptr().cast());
+        RegSetKeyValueW(HKEY_CURRENT_USER, RUN, NAME, REG_SZ.0, data, size).ok()
+    }
+}
+
+/// Whether this copy is from the Microsoft Store. Windows keeps its registry entries apart, so
+/// it cannot start with Windows in the usual way.
+pub fn is_packaged() -> bool {
+    let mut length = 0;
+    unsafe { GetCurrentPackageFullName(&mut length, None) != APPMODEL_ERROR_NO_PACKAGE }
 }
 
 pub fn known_folder(id: &GUID) -> Result<PathBuf> {
@@ -286,12 +337,21 @@ pub struct SingleInstance {
 }
 
 impl SingleInstance {
-    /// `None` when another process already shows this state folder's note. That window has then
-    /// been asked to come forward.
-    pub fn claim(state_dir: &Path) -> Option<Self> {
+    fn name(state_dir: &Path) -> String {
         let mut hasher = DefaultHasher::new();
         state_dir.as_os_str().to_ascii_lowercase().hash(&mut hasher);
-        let name = HSTRING::from(format!("Minching.{:016x}", hasher.finish()));
+        format!("Minching.{:016x}", hasher.finish())
+    }
+
+    /// Asks the process that uses this state folder to quit, if there is one.
+    pub fn ask_to_quit(state_dir: &Path) {
+        broadcast(quit_message(&Self::name(state_dir)));
+    }
+
+    /// `None` when another process already uses this state folder. With `come_forward` its window
+    /// has then been asked to do so.
+    pub fn claim(state_dir: &Path, come_forward: bool) -> Option<Self> {
+        let name = HSTRING::from(Self::name(state_dir));
         unsafe {
             let mutex = CreateMutexW(None, false, &name);
             // An elevated Minching denies access to its mutex, which also means that it runs.
@@ -301,15 +361,12 @@ impl SingleInstance {
                 _mutex: mutex.unwrap_or_default(),
             };
             if taken {
-                // This process was started by the user, so it may pass on the right to come
-                // to the foreground.
-                let _ = AllowSetForegroundWindow(ASFW_ANY);
-                let _ = PostMessageW(
-                    Some(HWND_BROADCAST),
-                    instance.activate_message(),
-                    WPARAM(0),
-                    LPARAM(0),
-                );
+                if come_forward {
+                    // This process was started by the user, so it may pass on the right to come
+                    // to the foreground.
+                    let _ = AllowSetForegroundWindow(ASFW_ANY);
+                    broadcast(instance.activate_message());
+                }
                 return None;
             }
             Some(instance)
@@ -319,8 +376,22 @@ impl SingleInstance {
     pub fn activate_message(&self) -> u32 {
         unsafe { RegisterWindowMessageW(&self.name) }
     }
+
+    pub fn quit_message(&self) -> u32 {
+        quit_message(&self.name.to_string_lossy())
+    }
 }
 
+fn quit_message(name: &str) -> u32 {
+    unsafe { RegisterWindowMessageW(&HSTRING::from(format!("{name}.Quit"))) }
+}
+
+/// Posts a message to every window. Only Minching knows what it means.
+fn broadcast(message: u32) {
+    let _ = unsafe { PostMessageW(Some(HWND_BROADCAST), message, WPARAM(0), LPARAM(0)) };
+}
+
+#[derive(Clone, Copy)]
 pub struct Trace;
 
 impl Trace {

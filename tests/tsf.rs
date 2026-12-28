@@ -178,7 +178,7 @@ impl Editor {
         let options = Options {
             state_dir: Some(folder.path().join("state")),
             notes_dir: Some(folder.path().into()),
-            trace: false,
+            ..Options::default()
         };
         let app = Minching::start(options)
             .expect("Minching did not start")

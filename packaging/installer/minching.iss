@@ -37,12 +37,39 @@ Name: "{autoprograms}\Minching"; Filename: "{app}\minching.exe"
 [Run]
 Filename: "{app}\minching.exe"; Description: "{cm:LaunchProgram,Minching}"; Flags: nowait postinstall skipifsilent
 
+[Registry]
+; Minching adds this itself when it starts. The uninstaller only removes it.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "Minching"; ValueType: none; Flags: dontcreatekey uninsdeletevalue
+
 [Code]
-// Setup closes a running Minching itself, but the uninstaller cannot.
+// Closing the window leaves Minching running in the tray, so ask it to quit.
+procedure QuitMinching(Exe: String);
+var
+  Code, Attempt: Integer;
+begin
+  if not CheckForMutexes('Minching.Running') or not FileExists(Exe) then
+    Exit;
+  Exec(Exe, '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  for Attempt := 1 to 50 do
+  begin
+    if not CheckForMutexes('Minching.Running') then
+      Exit;
+    Sleep(100);
+  end;
+end;
+
+// Setup closes what still runs after this, but the uninstaller cannot.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  QuitMinching(ExpandConstant('{app}\minching.exe'));
+  Result := '';
+end;
+
 function InitializeUninstall(): Boolean;
 begin
   Result := True;
+  QuitMinching(ExpandConstant('{app}\minching.exe'));
   while Result and CheckForMutexes('Minching.Running') do
-    Result := SuppressibleMsgBox('Close Minching to uninstall it.',
+    Result := SuppressibleMsgBox('Quit Minching to uninstall it. Its icon is beside the clock.',
       mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY;
 end;

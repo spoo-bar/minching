@@ -120,6 +120,8 @@ pub struct View {
     fonts: Fonts,
     /// Shows a search instead of a note, so without Markdown.
     is_query: bool,
+    /// In the small window of a quick note.
+    is_quick: bool,
     /// The lines in code blocks, which show no Markdown.
     code: Vec<Range<usize>>,
     size: Vector2,
@@ -135,11 +137,19 @@ impl View {
         Self {
             fonts,
             is_query: false,
+            is_quick: false,
             code: Vec::new(),
             size: Vector2 { x: 0.0, y: 0.0 },
             scale: 1.0,
             paragraphs: HashMap::new(),
             scroll: Spot::default(),
+        }
+    }
+
+    pub fn for_quick_note(fonts: Fonts) -> Self {
+        Self {
+            is_quick: true,
+            ..Self::new(fonts)
         }
     }
 
@@ -181,7 +191,13 @@ impl View {
         self.size.x < 700.0
     }
     fn top(&self) -> f32 {
-        if self.narrow() { 64.0 } else { 104.0 }
+        if self.is_quick {
+            36.0
+        } else if self.narrow() {
+            64.0
+        } else {
+            104.0
+        }
     }
     fn column(&self) -> f32 {
         if self.narrow() {

@@ -38,9 +38,19 @@ Write-Host 'Installer: update while Minching runs'
 Invoke-Setup dist\Minching-Setup.exe $silent
 Wait-Until 'the update closes Minching' { $first.HasExited }
 
-Write-Host 'Installer: uninstall'
+Write-Host 'Installer: uninstall while Minching runs in the tray'
+Start-Process "$installed\minching.exe"
+$second = Wait-Window
+Start-Sleep -Seconds 2
+$second.CloseMainWindow() | Out-Null
+Start-Sleep -Seconds 2
+if ($second.HasExited) { throw 'Closing the window ended Minching' }
+$run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$command = (Get-ItemProperty $run).Minching
+if ($command -ne "`"$installed\minching.exe`" --tray") { throw "Windows would start $command" }
 Invoke-Setup "$installed\unins000.exe" $silent
 Wait-Until 'the exe is gone' { -not (Test-Path "$installed\minching.exe") }
+if ((Get-Item $run).Property -contains 'Minching') { throw 'Windows would still start Minching' }
 
 Write-Host 'Chocolatey: install for everyone, start and uninstall'
 # The release does not exist yet, so a copy of the package takes the installer from dist.

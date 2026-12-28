@@ -187,7 +187,12 @@ impl<R: Fn(FileEvent)> NoteFile<R> {
         if self.version.is_none() {
             return;
         }
-        if let Some(title) = markdown::title(text.lines().map(Cow::<str>::from)) {
+        let lines = || text.lines().map(Cow::<str>::from);
+        let words = || {
+            let is_unnamed = store::is_unnamed_quick_note(&self.path);
+            is_unnamed.then(|| markdown::first_words(lines())).flatten()
+        };
+        if let Some(title) = markdown::title(lines()).or_else(words) {
             let Ok(path) = store::rename(&self.path, &title) else {
                 return;
             };
@@ -196,7 +201,7 @@ impl<R: Fn(FileEvent)> NoteFile<R> {
                 (self.report)(FileEvent::Renamed(path));
             }
         }
-        let title = store::title(&self.path, text.lines().map(Cow::<str>::from));
+        let title = store::title(&self.path, lines());
         if let Some(old) = self.title.replace(title.clone())
             && !markdown::same_title(&title, &old)
         {
@@ -539,6 +544,25 @@ mod tests {
         let done = fs::read_to_string(dir.path().join("Done.md")).unwrap();
         assert_eq!(done, "# Done\ntext");
         assert_eq!(fs::read_to_string(&other).unwrap(), "[[Done]] and [[Done]]");
+    }
+
+    #[test]
+    fn a_quick_note_is_named_after_its_first_words() {
+        let dir = tempdir().unwrap();
+        let file = |name: &str| dir.path().join(name);
+        for name in ["Ask Jonas.md", "Ask Jonas 2.md"] {
+            let saver = Autosaver::start(&store::quick_note(dir.path()), |_| {});
+            saver.changed("\n- Ask Jonas\nabout the drill".into());
+            saver.flush().unwrap();
+            assert!(file(name).exists(), "{name}");
+            // It has a name now, and keeps it.
+            saver.changed("Ask Anna".into());
+            saver.flush().unwrap();
+            assert!(file(name).exists(), "{name}");
+            saver.changed("# Ask Jonas".into());
+        }
+        assert!(!store::is_unnamed_quick_note(&file("Quick notes.md")));
+        assert!(store::is_unnamed_quick_note(&file("Quick note 12.md")));
     }
 
     #[test]

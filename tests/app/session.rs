@@ -105,16 +105,28 @@ pub struct Session {
     lines: Receiver<String>,
     seen: RefCell<Vec<String>>,
     pub window: HWND,
+    pub quick: HWND,
+    state: PathBuf,
 }
 
 impl Session {
     /// Starts the app and waits until it has the keyboard focus and is ready for everything.
     pub fn launch(folders: &Folders) -> Self {
+        Self::start(folders, false)
+    }
+
+    /// Starts the app as Windows does, without a window.
+    pub fn launch_in_tray(folders: &Folders) -> Self {
+        Self::start(folders, true)
+    }
+
+    fn start(folders: &Folders, in_tray: bool) -> Self {
         // Otherwise Windows reports scaled positions to this process.
         let _ =
             unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         let mut app = command(folders)
             .arg("--trace")
+            .args(in_tray.then_some("--tray"))
             .stdout(Stdio::piped())
             .spawn()
             .expect("minching.exe did not start");
@@ -133,12 +145,20 @@ impl Session {
             lines,
             seen: RefCell::default(),
             window: HWND::default(),
+            quick: HWND::default(),
+            state: folders.state(),
         };
-        let window = session.expect_line("window ");
-        session.window = HWND(window.parse::<usize>().unwrap() as *mut c_void);
-        session.expect_line("frame ");
+        let handle = |line: String| HWND(line.parse::<usize>().unwrap() as *mut c_void);
+        if !in_tray {
+            session.window = handle(session.expect_line("window "));
+            session.expect_line("frame ");
+        }
         session.expect_line("ready");
-        session.bring_to_front();
+        session.window = handle(session.latest("window "));
+        session.quick = handle(session.latest("quick "));
+        if !in_tray {
+            session.bring_to_front();
+        }
         session
     }
 
@@ -227,6 +247,26 @@ impl Session {
                 }
             }
             thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Presses the keys that open a quick note from any app, and waits for its window.
+    pub fn open_quick_note(&self) {
+        let keys = [VK_CONTROL, VK_MENU, VK_N];
+        let down = keys.map(|code| key(code, 0, KEYBD_EVENT_FLAGS(0)));
+        let up = keys.map(|code| key(code, 0, KEYEVENTF_KEYUP));
+        let inputs = [down, up].concat();
+        let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+        assert_eq!(sent as usize, inputs.len(), "Windows refused the input");
+        self.expect_visible(self.quick, true);
+        let deadline = Instant::now() + PATIENCE;
+        while unsafe { GetForegroundWindow() } != self.quick {
+            assert!(
+                Instant::now() < deadline,
+                "the quick note is behind {}",
+                front_window()
+            );
+            thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -366,18 +406,39 @@ impl Session {
         }
     }
 
-    pub fn close(mut self) {
+    /// Closes the window, and then quits, because Minching goes on running in the tray.
+    pub fn close(self) {
         self.ask_to_close();
+        self.expect_visible(self.window, false);
+        self.quit();
+    }
+
+    pub fn expect_visible(&self, window: HWND, visible: bool) {
+        let deadline = Instant::now() + PATIENCE;
+        while unsafe { IsWindowVisible(window) }.as_bool() != visible {
+            assert!(
+                Instant::now() < deadline,
+                "the window should be visible: {visible}. In front is {}",
+                front_window()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    pub fn quit(mut self) {
+        let quit = Command::new(env!("CARGO_BIN_EXE_minching"))
+            .arg("--state-dir")
+            .arg(&self.state)
+            .arg("--quit")
+            .status();
+        assert!(quit.unwrap().success());
         let deadline = Instant::now() + PATIENCE;
         loop {
             if let Some(status) = self.app.try_wait().unwrap() {
                 assert!(status.success(), "Minching ended with {status}");
                 return;
             }
-            assert!(
-                Instant::now() < deadline,
-                "Minching did not end after its window was closed"
-            );
+            assert!(Instant::now() < deadline, "Minching did not quit");
             thread::sleep(Duration::from_millis(10));
         }
     }

@@ -64,7 +64,7 @@ impl Painter {
         session.clear(color(app.palette.page, 1.0));
         canvas.note(app)?;
         let opacity = app.chrome.opacity(Instant::now());
-        if opacity > 0.0 {
+        if opacity > 0.0 && !app.is_quick {
             canvas.buttons(app, opacity);
         }
         canvas.footer(app, opacity);
@@ -444,6 +444,12 @@ impl Canvas<'_> {
         let format = app.view().fonts().footer.clone();
         let size = app.view().size();
         let y = size.y - 40.0;
+        if app.is_quick && app.notice().is_none() {
+            let keys = [("Esc", "Save and close")];
+            let end = self.keys(&keys, &format, palette, 1.0, |_| Vector2 { x: 28.0, y });
+            self.keys_at_right(&[("Ctrl O", "Open full size")], &format, app, 1.0, end);
+            return;
+        }
         if app.searching() && app.notice().is_none() {
             let keys = [("Enter", "Open"), ("Esc", "Back to your note")];
             let end = self.keys(&keys, &format, palette, 1.0, |_| Vector2 { x: 28.0, y });

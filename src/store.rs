@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const NOTE_NAME: &str = "Note.md";
+const QUICK_NOTE: &str = "Quick note";
 
 const BYTE_ORDER_MARK: &str = "\u{feff}";
 
@@ -292,6 +293,26 @@ pub fn open_day(dir: &Path, day: Date, title: &str) -> io::Result<OpenNote> {
         }),
         result => result,
     }
+}
+
+/// A quick note that is still empty and has no file.
+pub fn quick_note(dir: &Path) -> OpenNote {
+    OpenNote {
+        path: dir.join(format!("{QUICK_NOTE}.md")),
+        text: String::new(),
+        format: FileFormat::default(),
+        version: None,
+        skipped: None,
+    }
+}
+
+/// Whether the file still has the name that every quick note starts with.
+pub fn is_unnamed_quick_note(path: &Path) -> bool {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    stem.strip_prefix(QUICK_NOTE).is_some_and(|number| {
+        let number = number.trim_start();
+        number.bytes().all(|byte| byte.is_ascii_digit())
+    })
 }
 
 /// Names the file after `title`, and returns its new path. A number tells it from other notes
