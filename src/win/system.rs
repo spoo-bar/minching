@@ -12,8 +12,8 @@ use windows::Win32::Foundation::{
     LPARAM, SYSTEMTIME, WPARAM,
 };
 use windows::Win32::Globalization::{
-    DATE_MONTHDAY, ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx, GetUserDefaultUILanguage,
-    LCIDToLocaleName,
+    ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx, GetLocaleInfoEx, GetUserDefaultUILanguage,
+    LCIDToLocaleName, LOCALE_SMONTHDAY,
 };
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
@@ -39,7 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW, PostMessageW,
     RegisterWindowMessageW, SendMessageW, WM_SETICON,
 };
-use windows::core::{Error, GUID, HSTRING, PCWSTR, PWSTR, Result, w};
+use windows::core::{Error, GUID, HSTRING, PCWSTR, PWSTR, Result, h, w};
 
 /// The colours Windows is set to: dark when its background colour is dark.
 pub fn appearance(settings: &UISettings) -> Result<(Mode, AccentShades)> {
@@ -184,15 +184,24 @@ pub fn day_title(day: Date) -> String {
         LCIDToLocaleName(GetUserDefaultUILanguage().into(), Some(&mut language), 0);
         PCWSTR(language.as_ptr())
     };
-    let format = |flags, pattern| {
+    // Windows returns lengths that include the null at the end, and 0 for an error.
+    let string =
+        |text: &[u16], length: i32| String::from_utf16_lossy(&text[..(length.max(1) - 1) as usize]);
+    let format = |pattern: &HSTRING| {
         let mut text = [0; 80];
+        let none = ENUM_DATE_FORMATS_FLAGS(0);
         let length =
-            unsafe { GetDateFormatEx(language, flags, Some(&day), pattern, Some(&mut text), None) };
-        // The length includes the null at the end.
-        String::from_utf16_lossy(&text[..(length.max(1) - 1) as usize])
+            unsafe { GetDateFormatEx(language, none, Some(&day), pattern, Some(&mut text), None) };
+        string(&text, length)
     };
-    let weekday = format(ENUM_DATE_FORMATS_FLAGS(0), w!("dddd"));
-    let rest = format(DATE_MONTHDAY, PCWSTR::null());
+    // Such as d MMMM or MMMM d.
+    let mut pattern = [0; 80];
+    let length = unsafe { GetLocaleInfoEx(language, LOCALE_SMONTHDAY, Some(&mut pattern)) };
+    let pattern = match string(&pattern, length) {
+        pattern if pattern.is_empty() => "d MMMM".into(),
+        pattern => pattern,
+    };
+    let (weekday, rest) = (format(h!("dddd")), format(&pattern.into()));
     format!("{weekday}, {rest}")
 }
 

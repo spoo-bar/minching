@@ -314,8 +314,12 @@ fn a_day_gets_a_file_only_once_something_is_typed() {
     assert!(day.len() == 13 && digits == 8, "today is called {day}");
     let text = fs::read_to_string(folders.notes().join(day)).unwrap();
     let (title, rest) = text.split_once('\n').unwrap();
+    // Such as # Monday, 28 December.
+    let (weekday, date) = title.split_once(", ").unwrap();
+    let has_day = date.contains(|char: char| char.is_ascii_digit());
+    let has_month = date.contains(char::is_alphabetic);
     assert!(
-        title.starts_with("# ") && title.contains(", ") && title.len() > 10,
+        weekday.starts_with("# ") && weekday.len() > 4 && has_day && has_month,
         "the title is {title:?}"
     );
     assert_eq!(rest, "Jonas rang\ntwice");
