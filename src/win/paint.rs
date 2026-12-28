@@ -179,8 +179,7 @@ impl Canvas<'_> {
             }
         });
         drawn?;
-        let words = app.misspelled().into_iter();
-        let words: Vec<_> = words.flat_map(|word| app.range_rects(&word)).collect();
+        let words = app.misspelled_rects();
         if !words.is_empty() {
             self.waves(&words, palette)?;
         }

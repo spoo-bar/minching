@@ -473,23 +473,47 @@ impl App {
     }
 
     /// The visible words to underline.
-    pub fn misspelled(&mut self) -> Vec<Range<usize>> {
+    fn misspelled(&mut self) -> Vec<Range<usize>> {
+        let lines = self.misspelled_in_lines();
+        let text = self.doc.text();
+        let chars = |(line, errors): (usize, Vec<Range<usize>>)| {
+            let start = text.line_to_byte(line);
+            let char = move |byte| text.byte_to_char(start + byte);
+            errors
+                .into_iter()
+                .map(move |error| char(error.start)..char(error.end))
+        };
+        lines.into_iter().flat_map(chars).collect()
+    }
+
+    /// The same as bytes in each line.
+    fn misspelled_in_lines(&mut self) -> Vec<(usize, Vec<Range<usize>>)> {
         let lines = self.visible_prose();
         let text = self.doc.text();
-        let mut words = Vec::new();
-        for (line, content) in lines {
-            let start = text.line_to_byte(line);
-            let chars = |error: &Range<usize>| {
-                text.byte_to_char(start + error.start)..text.byte_to_char(start + error.end)
-            };
-            words.extend(self.spelling.errors(&content).iter().map(chars));
-        }
         let head = self.caret().at;
-        words.retain(|word| {
-            let is_unfinished = self.typed_at == Some(head) || self.composing.is_some();
-            !(is_unfinished && word.start <= head && head <= word.end)
-        });
-        words
+        let head_line = text.char_to_line(head);
+        let head_byte = text.char_to_byte(head) - text.line_to_byte(head_line);
+        let is_unfinished = self.typed_at == Some(head) || self.composing.is_some();
+        let mut misspelled = Vec::new();
+        for (line, content) in lines {
+            let mut errors = self.spelling.errors(&content).to_vec();
+            if is_unfinished && line == head_line {
+                errors.retain(|word| !(word.start <= head_byte && head_byte <= word.end));
+            }
+            if !errors.is_empty() {
+                misspelled.push((line, errors));
+            }
+        }
+        misspelled
+    }
+
+    /// Where the words to underline are.
+    pub fn misspelled_rects(&mut self) -> Vec<Rect> {
+        let lines = self.misspelled_in_lines();
+        if lines.is_empty() {
+            return Vec::new();
+        }
+        self.view.error_rects(&self.doc, &lines)
     }
 
     /// Prepares a menu at a point, or without one at the caret. Returns the misspelled word there.

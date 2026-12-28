@@ -538,6 +538,29 @@ impl View {
         rects
     }
 
+    /// Where the errors of some visible lines are, given as bytes in each line.
+    pub fn error_rects(
+        &mut self,
+        doc: &Document,
+        lines: &[(usize, Vec<Range<usize>>)],
+    ) -> Vec<Rect> {
+        let left = self.left();
+        let mut rects = Vec::new();
+        for (line, top) in self.visible(doc) {
+            let Some((_, errors)) = lines.iter().find(|(with_errors, _)| *with_errors == line)
+            else {
+                continue;
+            };
+            let top = self.snap(top);
+            self.paragraph(doc, line);
+            if let Some(paragraph) = self.paragraphs.get_mut(&line) {
+                let found = paragraph.error_rects(errors).iter();
+                rects.extend(found.map(|rect| rect.offset(left, top)));
+            }
+        }
+        rects
+    }
+
     /// The caret, centred in its line and between the characters. `None` when out of sight.
     pub fn caret_rect(&mut self, doc: &Document, caret: Caret) -> Option<Rect> {
         let (spot, x) = self.locate(doc, caret);

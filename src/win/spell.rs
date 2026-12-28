@@ -258,6 +258,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs a German dictionary, which .github/workflows/languages.yml installs"]
     fn a_note_in_german_and_english_is_not_underlined_throughout() {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let both = checkers(["en-US", "de-DE"].map(HSTRING::from)).unwrap();
@@ -268,7 +269,8 @@ mod tests {
         );
         let line = "Heute war das Wetter sehr schön and I really enjoyed the wether, leidr.";
         assert_eq!(wrong(&both, line), ["wether", "leidr"]);
-        assert!(wrong(&both[..1], line).len() > 5);
+        // English alone would underline the German words as well.
+        assert!(wrong(&both[..1], line).contains(&"schön".to_owned()));
         assert!(suggest(&both, "wether").contains(&"weather".to_owned()));
     }
 }
