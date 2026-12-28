@@ -115,8 +115,15 @@ impl Session {
         Self::start(folders, false, None)
     }
 
-    pub fn launch_with(folders: &Folders, file: &Path) -> Self {
-        Self::start(folders, false, Some(file))
+    pub fn launch_with(folders: &Folders, argument: impl AsRef<Path>) -> Self {
+        Self::start(folders, false, Some(argument.as_ref()))
+    }
+
+    /// Starts the app only for a quick note, as the jump list does.
+    pub fn launch_quick_note(folders: &Folders) -> Self {
+        let session = Self::start(folders, true, Some(Path::new("--quick")));
+        session.expect_visible(session.quick, true);
+        session
     }
 
     /// Starts the app as Windows does, without a window.
@@ -124,14 +131,14 @@ impl Session {
         Self::start(folders, true, None)
     }
 
-    fn start(folders: &Folders, in_tray: bool, file: Option<&Path>) -> Self {
+    fn start(folders: &Folders, in_tray: bool, argument: Option<&Path>) -> Self {
         // Otherwise Windows reports scaled positions to this process.
         let _ =
             unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         let mut app = command(folders)
             .arg("--trace")
             .args(in_tray.then_some("--tray"))
-            .args(file)
+            .args(argument)
             .stdout(Stdio::piped())
             .spawn()
             .expect("minching.exe did not start");

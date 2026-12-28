@@ -1,4 +1,5 @@
 use super::frame;
+use super::jump::{self, RecentNote};
 use super::paragraph::Paragraph;
 use super::search::{Parked, Row, Search, tag_query};
 use super::view::{Caret, Fonts, Hit, View};
@@ -1009,6 +1010,17 @@ impl App {
             window.post(WM_LIBRARY);
         });
         self.librarian = Some((librarian, libraries));
+    }
+
+    /// The notes that changed last, as they are on the disk.
+    pub fn recent_notes(&self) -> Option<Vec<RecentNote>> {
+        let recent = self.library.as_ref()?.recent(jump::RECENT);
+        let notes = recent.iter().map(|note| RecentNote {
+            title: note.title.clone(),
+            path: note.path.clone(),
+            modified: note.modified,
+        });
+        Some(notes.collect())
     }
 
     /// Takes over what the librarian has read. Returns how many notes there are.

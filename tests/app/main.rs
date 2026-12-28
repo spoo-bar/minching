@@ -339,6 +339,71 @@ fn a_file_from_elsewhere_opens_and_saves_in_place() {
 }
 
 #[test]
+fn the_jump_list_has_five_recent_notes() {
+    let names = ["a.md", "b.md", "c.md", "d.md", "e.md", "f.md"];
+    let folders = folder_with(&names.map(|name| (name, "text")));
+    let session = Session::launch(&folders);
+    let mut newest = names.map(|name| name.trim_end_matches(".md"));
+    newest.reverse();
+    assert_eq!(session.expect_line("jump "), newest[..5].join("|"));
+
+    // A changed note moves to the top.
+    thread::sleep(Duration::from_millis(20));
+    fs::write(folders.notes().join("a.md"), "changed").unwrap();
+    assert_eq!(session.expect_line("jump "), "a|f|e|d|c");
+    session.close();
+}
+
+#[test]
+fn the_tasks_of_the_jump_list_work_in_a_running_minching() {
+    let folders = Folders::with_note("one");
+    let session = Session::launch(&folders);
+    let start = |task: &str| {
+        let mut second = session::command(&folders).arg(task).spawn().unwrap();
+        assert!(second.wait().unwrap().success());
+    };
+    session.ask_to_close();
+    session.expect_visible(session.window, false);
+
+    start("--quick");
+    session.expect_visible(session.quick, true);
+    assert!(!unsafe { IsWindowVisible(session.window) }.as_bool());
+    session.wait_until_idle();
+    session.press(&[VK_ESCAPE]);
+    session.expect_visible(session.quick, false);
+
+    start("--today");
+    session.expect_visible(session.window, true);
+    session.wait_until_idle();
+    session.type_text("Milk");
+    session.close();
+    assert_eq!(day_notes(&folders), 1);
+    folders.expect_note("one", Duration::ZERO);
+}
+
+#[test]
+fn the_tasks_of_the_jump_list_start_minching() {
+    let folders = Folders::with_note("one");
+    let session = Session::launch_with(&folders, "--today");
+    session.type_text("Milk");
+    session.close();
+    assert_eq!(day_notes(&folders), 1);
+
+    let session = Session::launch_quick_note(&folders);
+    assert!(!unsafe { IsWindowVisible(session.window) }.as_bool());
+    session.quit();
+}
+
+/// How many notes are named after a day.
+fn day_notes(folders: &Folders) -> usize {
+    let files = fs::read_dir(folders.notes()).unwrap();
+    let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+    names
+        .filter(|name| name.starts_with("20") && name.len() == 13)
+        .count()
+}
+
+#[test]
 fn a_quick_note_opens_while_the_window_is_closed() {
     let folders = Folders::with_note("one");
     let session = Session::launch(&folders);

@@ -124,6 +124,11 @@ impl Library {
         Self { notes }
     }
 
+    /// The notes that changed last, the newest first.
+    pub fn recent(&self, count: usize) -> &[Arc<Entry>] {
+        &self.notes[..count.min(self.notes.len())]
+    }
+
     /// Without the note at `path`, which was deleted.
     #[must_use]
     pub fn without(&self, path: &Path) -> Self {
