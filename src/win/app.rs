@@ -159,9 +159,17 @@ struct Drag {
     last: Vector2,
 }
 
+/// Where the notes are.
+#[derive(Clone)]
+pub struct Folder {
+    pub path: PathBuf,
+    /// For people.
+    pub name: String,
+}
+
 struct Note {
     path: PathBuf,
-    folder: String,
+    folder: Folder,
     /// There is a file, or text that will become one within the second.
     exists: bool,
     notice: Option<String>,
@@ -216,11 +224,11 @@ impl App {
         palette: Palette,
         reduced_motion: bool,
         note: OpenNote,
-        folder: String,
+        folder: Folder,
     ) -> Self {
         let mut mouse = POINT::default();
         let _ = unsafe { GetCursorPos(&mut mouse) };
-        let (saver, file_events) = start_saver(hwnd, &note);
+        let (saver, file_events) = start_saver(hwnd, &note, &folder);
         let mut app = Self {
             hwnd,
             is_quick,
@@ -245,7 +253,7 @@ impl App {
             over_target: false,
             composing: None,
             group_open: false,
-            note: Note::new(&note, folder),
+            note: Note::new(&note, folder.clone()),
             saver,
             save_error: None,
             file_events,
@@ -288,9 +296,9 @@ impl App {
     }
     /// The folder to mention while no note exists yet.
     pub fn new_note_folder(&self) -> Option<&str> {
-        (!self.note.exists && !self.is_quick).then_some(&self.note.folder)
+        (!self.note.exists && !self.is_quick).then_some(&self.note.folder.name)
     }
-    pub fn folder(&self) -> &str {
+    pub fn folder(&self) -> &Folder {
         &self.note.folder
     }
     pub fn word_count(&mut self) -> usize {
@@ -416,8 +424,13 @@ impl App {
             // Without the half of a word that is being typed, which may be saved already.
             let mut note = self.text().clone();
             note.remove(head - typed.chars().count()..head);
-            let library = library.with_note(&self.note.path, note.into());
-            self.suggestions = library.complete_tag(typed).into();
+            let suggestions = if self.note.is_outside() {
+                library.complete_tag(typed)
+            } else {
+                let library = library.with_note(&self.note.path, note.into());
+                library.complete_tag(typed)
+            };
+            self.suggestions = suggestions.into();
         }
     }
 
@@ -887,13 +900,13 @@ impl App {
 
     /// Shows another note instead. Its text comes from the file, so there is nothing to save.
     /// Returns what was selected in it when it was open before.
-    pub fn open_note(&mut self, note: &OpenNote, folder: String) -> Option<Selection> {
+    pub fn open_note(&mut self, note: &OpenNote, folder: Folder) -> Option<Selection> {
         let shown = self.text().clone();
         if let Some(search) = self.search.take() {
             self.unpark(search.parked);
         }
-        let same_folder = self.note.path.parent() == note.path.parent();
-        (self.saver, self.file_events) = start_saver(self.hwnd, note);
+        let same_folder = self.note.folder.path == folder.path;
+        (self.saver, self.file_events) = start_saver(self.hwnd, note, &folder);
         let left = std::mem::replace(&mut self.note, Note::new(note, folder));
         self.watch = None;
         self.keep_watch();
@@ -926,6 +939,7 @@ impl App {
             self.library = None;
             self.read_library();
         } else if note.version.is_some()
+            && !self.note.is_outside()
             && let Some(library) = &mut self.library
         {
             // A note that was only just created must not be created again.
@@ -985,12 +999,12 @@ impl App {
 
     /// Reads all notes of the folder in the background.
     pub fn read_library(&mut self) {
-        let Some(dir) = self.note.path.parent().filter(|_| !self.is_quick) else {
+        if self.is_quick {
             return;
-        };
+        }
         let window = Postbox(self.hwnd);
         let (sender, libraries) = mpsc::channel();
-        let librarian = Librarian::start(dir.to_owned(), move |library| {
+        let librarian = Librarian::start(self.note.folder.path.clone(), move |library| {
             let _ = sender.send(library);
             window.post(WM_LIBRARY);
         });
@@ -1070,7 +1084,12 @@ impl App {
             let (path, text) = (&self.note.path, search.parked.doc.text());
             let (library, title) = if self.note.exists {
                 let title = store::title(path, text.lines().map(Cow::<str>::from));
-                (library.with_note(path, text.into()), Some(title))
+                let library = if self.note.is_outside() {
+                    library.clone()
+                } else {
+                    library.with_note(path, text.into())
+                };
+                (library, Some(title))
             } else {
                 (library.clone(), None)
             };
@@ -1197,7 +1216,7 @@ impl App {
     }
 
     fn day_beside(&self, later: bool) -> Option<&Entry> {
-        if self.search.is_some() {
+        if self.search.is_some() || self.note.is_outside() {
             return None;
         }
         let day = Date::of_daily_note(&self.note.path)?;
@@ -1301,10 +1320,10 @@ impl App {
         }
     }
 
-    /// The file name of the note, once there is a file.
+    /// The file name of the note, once there is a file, if it is in the notes folder.
     pub fn note_name(&self) -> Option<String> {
         let name = self.note.path.file_name()?.to_str()?;
-        self.note.exists.then(|| name.to_owned())
+        (self.note.exists && !self.note.is_outside()).then(|| name.to_owned())
     }
 
     pub fn next_file_event(&self) -> Option<FileEvent> {
@@ -1380,7 +1399,12 @@ impl App {
 }
 
 impl Note {
-    fn new(note: &OpenNote, folder: String) -> Self {
+    /// A file from somewhere else, which was opened by its path.
+    fn is_outside(&self) -> bool {
+        self.path.parent() != Some(&self.folder.path)
+    }
+
+    fn new(note: &OpenNote, folder: Folder) -> Self {
         Self {
             path: note.path.clone(),
             folder,
@@ -1412,12 +1436,17 @@ impl Postbox {
     }
 }
 
-fn start_saver(hwnd: HWND, note: &OpenNote) -> (Autosaver, Receiver<FileEvent>) {
+fn start_saver(hwnd: HWND, note: &OpenNote, folder: &Folder) -> (Autosaver, Receiver<FileEvent>) {
     let window = Postbox(hwnd);
     let (sender, events) = mpsc::channel();
-    let saver = Autosaver::start(note, move |event| {
+    let report = move |event| {
         let _ = sender.send(event);
         window.post(WM_FILE_EVENT);
-    });
+    };
+    let saver = if note.path.parent() == Some(&folder.path) {
+        Autosaver::start(note, report)
+    } else {
+        Autosaver::start_in_place(note, report)
+    };
     (saver, events)
 }

@@ -112,21 +112,26 @@ pub struct Session {
 impl Session {
     /// Starts the app and waits until it has the keyboard focus and is ready for everything.
     pub fn launch(folders: &Folders) -> Self {
-        Self::start(folders, false)
+        Self::start(folders, false, None)
+    }
+
+    pub fn launch_with(folders: &Folders, file: &Path) -> Self {
+        Self::start(folders, false, Some(file))
     }
 
     /// Starts the app as Windows does, without a window.
     pub fn launch_in_tray(folders: &Folders) -> Self {
-        Self::start(folders, true)
+        Self::start(folders, true, None)
     }
 
-    fn start(folders: &Folders, in_tray: bool) -> Self {
+    fn start(folders: &Folders, in_tray: bool, file: Option<&Path>) -> Self {
         // Otherwise Windows reports scaled positions to this process.
         let _ =
             unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         let mut app = command(folders)
             .arg("--trace")
             .args(in_tray.then_some("--tray"))
+            .args(file)
             .stdout(Stdio::piped())
             .spawn()
             .expect("minching.exe did not start");

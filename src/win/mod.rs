@@ -36,6 +36,8 @@ pub struct Options {
     pub tray: bool,
     /// Ends the Minching that is running, and does nothing else.
     pub quit: bool,
+    /// A file to open, in this Minching or in the one that is running.
+    pub file: Option<PathBuf>,
 }
 
 impl Options {
@@ -49,7 +51,8 @@ impl Options {
                 Some("--trace") => options.trace = true,
                 Some("--tray") => options.tray = true,
                 Some("--quit") => options.quit = true,
-                _ => {}
+                Some(option) if option.starts_with("--") => {}
+                _ => options.file = Some(PathBuf::from(arg)),
             }
         }
         options
@@ -89,7 +92,13 @@ impl Minching {
             SingleInstance::ask_to_quit(&state_dir);
             return Ok(None);
         }
-        let Some(instance) = SingleInstance::claim(&state_dir, !options.tray) else {
+        let is_hidden = options.tray && options.file.is_none();
+        let Some(instance) = SingleInstance::claim(&state_dir, !is_hidden) else {
+            if let Some(file) = options.file {
+                // The other process may be in a different folder.
+                let file = std::path::absolute(&file).unwrap_or(file);
+                SingleInstance::hand_over(&state_dir, &file);
+            }
             return Ok(None);
         };
         // These two take the longest, so they run beside everything else.
@@ -107,6 +116,7 @@ impl Minching {
             notes_dir: options.notes_dir,
             default_notes_dir: system::known_folder(&FOLDERID_Documents)?.join("Notes"),
             is_portable,
+            file: options.file,
         };
         let shared = Shared {
             places: Rc::new(RefCell::new(places)),
@@ -124,7 +134,9 @@ impl Minching {
         let hwnd = HWND(window.hwnd());
         let shell = Rc::new(Shell::new(hwnd, false, fonts.clone(), shared.clone())?);
         connect(&shell);
-        if !options.tray {
+        // Not before, because a file that arrives without a shell would be lost.
+        instance.mark(hwnd);
+        if !is_hidden {
             shell.show()?;
         }
         let minching = Self {
@@ -136,7 +148,7 @@ impl Minching {
             _instance: instance,
             _running: system::mark_running(),
         };
-        if options.tray {
+        if is_hidden {
             minching.start_background();
         }
         Ok(Some(minching))

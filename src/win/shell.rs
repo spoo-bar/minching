@@ -3,8 +3,8 @@
 //! active. That gives edits, dialogs and notifications a place where nothing can re-enter.
 
 use super::app::{
-    Action, App, Choice, Control, Motion, Postbox, TIMER_CHROME, WM_FILE_EVENT, WM_FOLDER_CHANGED,
-    WM_LIBRARY,
+    Action, App, Choice, Control, Folder, Motion, Postbox, TIMER_CHROME, WM_FILE_EVENT,
+    WM_FOLDER_CHANGED, WM_LIBRARY,
 };
 use super::frame;
 use super::paint::Painter;
@@ -82,6 +82,8 @@ pub enum Command {
     /// Opens the quick note in the big window.
     OpenFullSize,
     TrayMenu,
+    /// Opens a file by its path, which Windows passed on.
+    OpenFile(PathBuf),
     Close,
     /// Ends the app. Without `ask`, also when a note cannot be saved.
     Quit {
@@ -153,6 +155,8 @@ pub struct Places {
     pub default_notes_dir: PathBuf,
     /// The settings are not in their usual place, so this copy must not change how Windows starts.
     pub is_portable: bool,
+    /// From the command line, to open first.
+    pub file: Option<PathBuf>,
 }
 
 impl Places {
@@ -164,22 +168,23 @@ impl Places {
             .clone()
     }
 
-    fn folder_name(&self) -> String {
-        let folder = self.notes_dir();
-        if folder == self.default_notes_dir {
+    fn folder(&self) -> Folder {
+        let path = self.notes_dir();
+        let name = if path == self.default_notes_dir {
             "Documents\\Notes".into()
         } else {
-            folder.display().to_string()
-        }
+            path.display().to_string()
+        };
+        Folder { path, name }
     }
 
-    fn open_note(&self) -> io::Result<(OpenNote, String)> {
+    fn open_note(&self) -> io::Result<(OpenNote, Folder)> {
         let last = self.settings.last_note.as_deref();
         let note = store::open_last_note(&self.notes_dir(), last)?;
-        Ok((note, self.folder_name()))
+        Ok((note, self.folder()))
     }
 
-    fn can_start_with_windows(&self) -> bool {
+    fn may_change_windows(&self) -> bool {
         !self.is_portable && !system::is_packaged()
     }
 
@@ -210,6 +215,8 @@ pub struct Shell {
     tray: RefCell<Option<Tray>>,
     /// The window has been on the screen, so it is set up.
     was_shown: Cell<bool>,
+    /// The first note was opened as a file, so it is there to be read.
+    starts_at_top: Cell<bool>,
     /// Everything that comes after the first frame is running.
     is_ready: Cell<bool>,
     has_background: Cell<bool>,
@@ -248,20 +255,38 @@ impl Shell {
         let (mode, accent) = system::appearance(&colors)?;
         let palette = Palette::new(mode, &accent);
         let reduced_motion = !colors.AnimationsEnabled().unwrap_or(true);
+        let mut opened_file = None;
         let (note, folder) = if is_quick {
             let places = places.borrow();
-            (store::quick_note(&places.notes_dir()), places.folder_name())
+            (store::quick_note(&places.notes_dir()), places.folder())
         } else {
-            let opened = places.borrow().open_note();
-            opened.map_err(|error| Error::new(E_FAIL, error.to_string()))?
+            let file = places.borrow_mut().file.take();
+            let places = places.borrow();
+            let opened =
+                file.map(|file| store::open_path(&store::resolve(&places.notes_dir(), &file)));
+            match opened {
+                Some(Ok(note)) => {
+                    opened_file = Some(Ok(()));
+                    (note, places.folder())
+                }
+                opened => {
+                    opened_file = opened.map(|opened| opened.map(drop));
+                    let last = places.open_note();
+                    last.map_err(|error| Error::new(E_FAIL, error.to_string()))?
+                }
+            }
         };
-        let app = App::new(hwnd, is_quick, fonts, palette, reduced_motion, note, folder);
+        let mut app = App::new(hwnd, is_quick, fonts, palette, reduced_motion, note, folder);
+        if let Some(Err(error)) = &opened_file {
+            app.set_notice(format!("Not opened: {error}"));
+        }
         let shell = Self {
             hwnd,
             is_quick,
             other: RefCell::default(),
             tray: RefCell::default(),
             was_shown: Cell::new(false),
+            starts_at_top: Cell::new(matches!(opened_file, Some(Ok(())))),
             is_ready: Cell::new(false),
             has_background: Cell::new(false),
             returns_to: Cell::new(HWND::default()),
@@ -408,6 +433,16 @@ impl Shell {
                 self.follow(path.map(Choice::TakeOver));
             }
             Command::TrayMenu => self.ask_tray(),
+            Command::OpenFile(path) => {
+                self.come_forward();
+                let path = store::resolve(&self.places.borrow().notes_dir(), &path);
+                let is_open = self.with(|app| app.is_open(&path)) == Some(true);
+                self.follow(Some(if is_open {
+                    Choice::Stay
+                } else {
+                    Choice::Open(path)
+                }));
+            }
             Command::Quit { ask } => self.quit(ask),
             Command::Back => {
                 self.end_composition();
@@ -521,7 +556,7 @@ impl Shell {
         };
         self.with(|app| match opened {
             Ok(note) => {
-                let folder = app.folder().to_owned();
+                let folder = app.folder().clone();
                 let selection = app.open_note(&note, folder);
                 if is_back {
                     app.go_back_to(selection.unwrap_or_default());
@@ -650,7 +685,8 @@ impl Shell {
         let Ok(mut places) = self.places.try_borrow_mut() else {
             return;
         };
-        if places.can_start_with_windows() {
+        if places.may_change_windows() {
+            let _ = system::register_markdown();
             places.change_settings(|settings| {
                 settings.start_with_windows.get_or_insert(true);
             });
@@ -701,7 +737,7 @@ impl Shell {
         let (keys, starts) = {
             let places = self.places.borrow();
             let starts = places.settings.start_with_windows == Some(true);
-            let starts = places.can_start_with_windows().then_some(starts);
+            let starts = places.may_change_windows().then_some(starts);
             (places.settings.quick_note.0, starts)
         };
         // The menu runs a message loop of its own, so nothing may be borrowed meanwhile.
@@ -807,7 +843,7 @@ impl Shell {
     /// Starts with an empty note, in the folder that is used now.
     fn start_quick_note(&self) {
         let places = self.places.borrow();
-        let (note, folder) = (store::quick_note(&places.notes_dir()), places.folder_name());
+        let (note, folder) = (store::quick_note(&places.notes_dir()), places.folder());
         drop(places);
         self.with(|app| app.open_note(&note, folder));
     }
@@ -933,7 +969,11 @@ impl Shell {
         self.placing.set(true);
         frame::show(self.hwnd, placement)?;
         self.placing.set(false);
-        self.with(App::go_to_end);
+        self.with(if self.starts_at_top.get() {
+            App::go_to_start
+        } else {
+            App::go_to_end
+        });
         self.render()?;
         self.cloak(false);
         if let Some(trace) = &self.trace {
@@ -1140,6 +1180,11 @@ impl Shell {
                 return None;
             }
 
+            WM_COPYDATA => {
+                let path = system::received_path(lparam)?;
+                self.queue(Command::OpenFile(path));
+                return Some(1);
+            }
             WM_HOTKEY => self.queue(Command::QuickNote),
             WM_TRAY => match lparam.0 as u32 & 0xFFFF {
                 WM_CONTEXTMENU => self.queue(Command::TrayMenu),

@@ -82,6 +82,19 @@ pub fn open_last_note(dir: &Path, last: Option<&str>) -> io::Result<OpenNote> {
     })
 }
 
+/// How the rest of Minching writes this path: a note in `dir` as a name in `dir`, however Windows
+/// spelled it, and any other file in full.
+pub fn resolve(dir: &Path, path: &Path) -> PathBuf {
+    let real = fs::canonicalize(path).ok();
+    let real_dir = fs::canonicalize(dir).ok();
+    match (&real, real_dir) {
+        (Some(real), Some(real_dir)) if real.parent() == Some(&real_dir) => {
+            dir.join(real.file_name().unwrap_or_default())
+        }
+        _ => std::path::absolute(path).unwrap_or_else(|_| path.to_owned()),
+    }
+}
+
 pub fn open_path(path: &Path) -> io::Result<OpenNote> {
     let contents = decode(read_patiently(path)?)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "it is not readable text"))?;
@@ -888,6 +901,23 @@ mod tests {
         }
         assert_eq!(stem_for(" ?.. "), None);
         assert_eq!(stem_for(&"ü".repeat(300)).unwrap().chars().count(), 100);
+    }
+
+    #[test]
+    fn a_path_is_a_note_only_directly_in_the_folder() {
+        let root = tempdir().unwrap();
+        let dir = root.path().join("Notes");
+        fs::create_dir_all(dir.join("Old")).unwrap();
+        for path in ["Notes/a.md", "Notes/Old/b.md", "c.md"] {
+            fs::write(root.path().join(path), "").unwrap();
+        }
+        let detour = dir.join("Old").join("..").join("a.md");
+        assert_eq!(resolve(&dir, &detour), dir.join("a.md"));
+        for path in [dir.join("Old").join("b.md"), root.path().join("c.md")] {
+            assert_eq!(resolve(&dir, &path), path);
+        }
+        let missing = root.path().join("none.md");
+        assert_eq!(resolve(&root.path().join("nowhere"), &missing), missing);
     }
 
     #[test]
