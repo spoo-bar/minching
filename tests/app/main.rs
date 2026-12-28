@@ -285,6 +285,48 @@ fn a_link_leads_to_its_note_and_alt_left_back() {
 }
 
 #[test]
+fn tab_completes_hashtags_and_links() {
+    let folders = folder_with(&[
+        ("Flat.md", "# Flat meeting\n#baking"),
+        ("Flour.md", "# Flour\n#baking #balcony"),
+        ("Note.md", ""),
+    ]);
+    let session = Session::launch(&folders);
+    session.expect_line("library 3");
+    session.type_text("#ba");
+    let shot = Shot::take(&session, "suggestion");
+    check_only_text(&session, &shot);
+    let footer = Area {
+        top: shot.size().1 - 44.0,
+        ..shot.inside()
+    };
+    let page = page_color(&session);
+    let ink = shot.pixels(&footer).filter(|pixel| pixel.2 != page).count();
+    assert!(ink > 20, "the keys are not explained");
+    session.press(&[VK_TAB]);
+    folders.expect_note("#baking", PATIENCE);
+
+    // The most used hashtag comes first, and Down shows the next one.
+    session.type_text(" #b");
+    session.press(&[VK_DOWN]);
+    session.press(&[VK_TAB]);
+    session.type_text(" [[FL");
+    session.press(&[VK_TAB]);
+    folders.expect_note("#baking #balcony [[Flour]]", PATIENCE);
+    session.press(&[VK_CONTROL, VK_Z]);
+    folders.expect_note("#baking #balcony [[FL", PATIENCE);
+
+    // Without a suggestion these keys do what they always did.
+    session.press(&[VK_ESCAPE]);
+    session.press(&[VK_TAB]);
+    session.type_text("\nx");
+    session.press(&[VK_UP]);
+    session.press(&[VK_DOWN]);
+    session.type_text("y");
+    folders.expect_note("#baking #balcony [[FL\t\nxy", PATIENCE);
+}
+
+#[test]
 fn a_link_is_dotted_until_its_note_exists() {
     let folders = folder_with(&[
         ("mmmmmmmm.md", ""),
