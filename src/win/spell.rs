@@ -108,7 +108,7 @@ impl Spelling {
     }
 
     pub fn suggest(&self, word: &str) -> Vec<String> {
-        const PATIENCE: Duration = Duration::from_millis(500);
+        const PATIENCE: Duration = Duration::from_secs(2);
         let Some((requests, _)) = &self.worker else {
             return Vec::new();
         };
