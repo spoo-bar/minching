@@ -17,7 +17,10 @@ use std::time::{Duration, Instant};
 use theme::UserTheme;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible, SW_MINIMIZE, ShowWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GWL_STYLE, GetWindowLongPtrW, HTMAXBUTTON, IsIconic, IsWindowVisible, IsZoomed, SW_MINIMIZE,
+    ShowWindow, WS_MAXIMIZEBOX, WS_THICKFRAME,
+};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -894,6 +897,31 @@ fn a_second_start_shows_the_first_window_again() {
         }
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Windows 11 shows the snap layouts over a window that can be maximised, while the mouse is
+/// where the window says that its Maximise button is.
+#[test]
+fn windows_can_show_snap_layouts_over_the_maximise_button() {
+    let folders = Folders::with_note("one");
+    let session = Session::launch(&folders);
+    let style = unsafe { GetWindowLongPtrW(session.window, GWL_STYLE) } as u32;
+    let needed = WS_MAXIMIZEBOX.0 | WS_THICKFRAME.0;
+    assert_eq!(style & needed, needed);
+
+    for maximized in [true, false] {
+        // The second of three buttons, each 46 wide, so its middle is 69 from the right.
+        let (x, y) = (session.client_width() - 69.0, 22.0);
+        assert_eq!(session.hit_test(x, y), HTMAXBUTTON);
+        session.click(x, y);
+        let deadline = Instant::now() + PATIENCE;
+        while unsafe { IsZoomed(session.window) }.as_bool() != maximized {
+            assert!(Instant::now() < deadline, "maximised should be {maximized}");
+            thread::sleep(Duration::from_millis(10));
+        }
+        session.wait_until_idle();
+    }
+    session.close();
 }
 
 #[test]

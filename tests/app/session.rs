@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
-use windows::Win32::Foundation::{FILETIME, HANDLE, HWND, POINT, RECT};
+use windows::Win32::Foundation::{FILETIME, HANDLE, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId, GetProcessTimes};
 use windows::Win32::UI::HiDpi::{
@@ -374,6 +374,19 @@ impl Session {
     }
 
     /// In DIPs.
+    /// What Minching tells Windows about a point, such as `HTMAXBUTTON`.
+    pub fn hit_test(&self, x: f32, y: f32) -> u32 {
+        let scale = self.scale();
+        let mut point = POINT {
+            x: (x * scale) as i32,
+            y: (y * scale) as i32,
+        };
+        let _ = unsafe { ClientToScreen(self.window, &mut point) };
+        let place = LPARAM(((point.y as u16 as isize) << 16) | point.x as u16 as isize);
+        let answer = unsafe { SendMessageW(self.window, WM_NCHITTEST, None, Some(place)) };
+        answer.0 as u32
+    }
+
     pub fn client_width(&self) -> f32 {
         let mut rect = RECT::default();
         unsafe { GetClientRect(self.window, &mut rect) }.expect("the window has no size");
