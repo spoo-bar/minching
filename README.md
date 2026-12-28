@@ -26,3 +26,4 @@ The tests press real keys, so leave the keyboard and mouse alone while they run.
 1. Download the `minching` artifact from the latest Performance run and extract it.
 2. Quit Minching from its icon beside the clock, then run `.\minching-perf.exe`. Leave the computer alone until it prints the results.
 3. Restart Windows, then run `.\minching-perf.exe --cold` to measure the first launch after a restart.
+4. Close Notepad, then run `.\minching-perf.exe --notepad` to compare Minching with the Notepad on your computer: launch, key presses and memory. The Performance run on GitHub does the same, and shows the result in its summary.

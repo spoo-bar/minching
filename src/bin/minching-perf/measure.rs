@@ -1,5 +1,6 @@
 use crate::session::{Latency, Result, Scratch, Session};
 use crate::stats::{Comparison, median, p95};
+use crate::versus;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -8,12 +9,13 @@ use windows::Win32::System::SystemInformation::GetTickCount64;
 const USAGE: &str = "\
 Measures how fast minching.exe starts and shows what you type.
 
-minching-perf [--app PATH] [--baseline PATH] [--runs N] [--cold]
+minching-perf [--app PATH] [--baseline PATH] [--runs N] [--cold | --notepad]
 
   --app PATH       the minching.exe to measure (default: the one beside this program)
   --baseline PATH  another minching.exe to compare with, fails if --app is more than 10% slower
   --runs N         launches of each program (default: 20)
-  --cold           measure one single launch, for use right after a restart";
+  --cold           measure one single launch, for use right after a restart
+  --notepad        compare --app with the Notepad of this Windows instead, never fails for being slower";
 
 const TYPED: &str = "the quick brown\nfox jumps";
 const SEARCHED: &str = "bibliothek morgen";
@@ -24,6 +26,7 @@ struct Options {
     baseline: Option<PathBuf>,
     runs: usize,
     cold: bool,
+    notepad: bool,
 }
 
 struct Run {
@@ -41,6 +44,8 @@ pub fn main() -> ExitCode {
     };
     let measured = if options.cold {
         measure_cold(&options.app)
+    } else if options.notepad {
+        versus::compare_with_notepad(&options.app, options.runs).map(|()| true)
     } else {
         measure_warm(&options)
     };
@@ -60,6 +65,7 @@ fn parse_options() -> Result<Options> {
         baseline: None,
         runs: 20,
         cold: false,
+        notepad: false,
     };
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
@@ -76,11 +82,15 @@ fn parse_options() -> Result<Options> {
                     .ok_or("--runs needs a number of at least 1")?;
             }
             Some("--cold") => options.cold = true,
+            Some("--notepad") => options.notepad = true,
             _ => return Err(format!("unknown argument {arg:?}").into()),
         }
     }
     if options.cold && options.baseline.is_some() {
         return Err("--cold measures one launch, so it cannot compare with a baseline".into());
+    }
+    if options.notepad && (options.cold || options.baseline.is_some()) {
+        return Err("--notepad cannot be combined with --cold or --baseline".into());
     }
     Ok(options)
 }

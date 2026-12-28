@@ -53,16 +53,16 @@ impl Scratch {
         let dir = std::env::temp_dir().join(name);
         Self { dir, others }
     }
-    fn state(&self) -> PathBuf {
+    pub fn state(&self) -> PathBuf {
         self.dir.join("state")
     }
-    fn notes(&self) -> PathBuf {
+    pub fn notes(&self) -> PathBuf {
         self.dir.join("notes")
     }
     fn note(&self) -> PathBuf {
         self.notes().join("Note.md")
     }
-    fn reset(&self) -> Result<()> {
+    pub fn reset(&self) -> Result<()> {
         if self.dir.exists() {
             fs::remove_dir_all(&self.dir)?;
         }
@@ -180,7 +180,7 @@ impl<'a> Session<'a> {
 
     /// Types letters, spaces and newlines, and returns the latency of each key.
     pub fn type_keys(&self, text: &str) -> Result<Vec<Latency>> {
-        self.bring_to_front()?;
+        bring_to_front(self.window)?;
         self.wait_until_idle()?;
         text.chars()
             .map(|c| {
@@ -209,7 +209,7 @@ impl<'a> Session<'a> {
         };
         // Reading thousands of notes for the first time takes a while.
         self.wait_within(Duration::from_secs(60), "that it read all notes", all)?;
-        self.bring_to_front()?;
+        bring_to_front(self.window)?;
         self.wait_until_idle()?;
         press_keys(&[VK_CONTROL, VK_K])?;
         self.wait("that it looked for changed notes", all)?;
@@ -236,17 +236,9 @@ impl<'a> Session<'a> {
         self.next_frame(pressed, "a quick note. Another app may use Ctrl+Alt+N")
     }
 
-    /// The memory that only this process uses, in MB: what is in RAM now, and all of it.
+    /// See [`memory`].
     pub fn memory(&self) -> Result<(f64, f64)> {
-        let mut counters = PROCESS_MEMORY_COUNTERS_EX2::default();
-        let size = size_of_val(&counters) as u32;
-        let process = HANDLE(self.app.as_raw_handle());
-        unsafe { GetProcessMemoryInfo(process, (&raw mut counters).cast(), size) }?;
-        let megabytes = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
-        Ok((
-            megabytes(counters.PrivateWorkingSetSize),
-            megabytes(counters.PrivateUsage),
-        ))
+        memory(HANDLE(self.app.as_raw_handle()))
     }
 
     /// Proves that the measured keys really were typed into the note.
@@ -264,33 +256,6 @@ impl<'a> Session<'a> {
                      so the measured frames were not for the typed keys"
                 )
                 .into());
-            }
-            thread::sleep(IDLE);
-        }
-    }
-
-    fn bring_to_front(&self) -> Result<()> {
-        let deadline = Instant::now() + PATIENCE;
-        loop {
-            let front = unsafe { GetForegroundWindow() };
-            if front == self.window {
-                return Ok(());
-            }
-            if Instant::now() > deadline {
-                return Err("the Minching window could not be brought to the front, \
-                    and without that the keys would go to another program"
-                    .into());
-            }
-            unsafe {
-                // Windows lets a thread choose the front window only while it shares the input
-                // state of the thread that has it now.
-                let ours = GetCurrentThreadId();
-                let theirs = GetWindowThreadProcessId(front, None);
-                let attached = AttachThreadInput(ours, theirs, true);
-                let _ = SetForegroundWindow(self.window);
-                if attached.as_bool() {
-                    let _ = AttachThreadInput(ours, theirs, false);
-                }
             }
             thread::sleep(IDLE);
         }
@@ -358,6 +323,45 @@ impl Drop for Session<'_> {
     }
 }
 
+/// The memory that only this process uses, in MB: what is in RAM now, and all of it.
+pub fn memory(process: HANDLE) -> Result<(f64, f64)> {
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX2::default();
+    let size = size_of_val(&counters) as u32;
+    unsafe { GetProcessMemoryInfo(process, (&raw mut counters).cast(), size) }?;
+    let megabytes = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
+    Ok((
+        megabytes(counters.PrivateWorkingSetSize),
+        megabytes(counters.PrivateUsage),
+    ))
+}
+
+pub fn bring_to_front(window: HWND) -> Result<()> {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let front = unsafe { GetForegroundWindow() };
+        if front == window {
+            return Ok(());
+        }
+        if Instant::now() > deadline {
+            return Err("the window could not be brought to the front, \
+                and without that the keys would go to another program"
+                .into());
+        }
+        unsafe {
+            // Windows lets a thread choose the front window only while it shares the input
+            // state of the thread that has it now.
+            let ours = GetCurrentThreadId();
+            let theirs = GetWindowThreadProcessId(front, None);
+            let attached = AttachThreadInput(ours, theirs, true);
+            let _ = SetForegroundWindow(window);
+            if attached.as_bool() {
+                let _ = AttachThreadInput(ours, theirs, false);
+            }
+        }
+        thread::sleep(IDLE);
+    }
+}
+
 fn ended(awaited: &str) -> Box<dyn Error> {
     format!(
         "Minching ended before it reported {awaited}. If another Minching is open, close it first."
@@ -399,7 +403,7 @@ fn parse(line: &str) -> Option<Trace> {
     }
 }
 
-fn press(c: char) -> Result<()> {
+pub fn press(c: char) -> Result<()> {
     // Letters and the space have the virtual key code of their upper-case ASCII character.
     let key = if c == '\n' {
         VK_RETURN
@@ -410,7 +414,7 @@ fn press(c: char) -> Result<()> {
 }
 
 /// Holds the keys down in this order, then lets go of them.
-fn press_keys(keys: &[VIRTUAL_KEY]) -> Result<()> {
+pub fn press_keys(keys: &[VIRTUAL_KEY]) -> Result<()> {
     let event = |key: &VIRTUAL_KEY, flags| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -433,13 +437,13 @@ fn press_keys(keys: &[VIRTUAL_KEY]) -> Result<()> {
     Ok(())
 }
 
-fn now() -> Result<i64> {
+pub fn now() -> Result<i64> {
     let mut ticks = 0;
     unsafe { QueryPerformanceCounter(&mut ticks) }?;
     Ok(ticks)
 }
 
-fn milliseconds(ticks: i64) -> Result<f64> {
+pub fn milliseconds(ticks: i64) -> Result<f64> {
     let mut per_second = 0;
     unsafe { QueryPerformanceFrequency(&mut per_second) }?;
     Ok(ticks as f64 * 1000.0 / per_second as f64)
