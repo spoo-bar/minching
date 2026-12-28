@@ -38,6 +38,7 @@ use windows::Win32::UI::Shell::{
     FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, FileOperation, IFileOpenDialog,
     IFileOperation, IShellItem, KF_FLAG_DONT_VERIFY, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
     SHChangeNotify, SHCreateItemFromParsingName, SHGetKnownFolderPath, SIGDN_FILESYSPATH,
+    SetCurrentProcessExplicitAppUserModelID,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GetPropW, GetSystemMetrics, HICON,
@@ -195,18 +196,31 @@ fn set_user_value(key: &str, name: &str, value: &str) -> Result<()> {
     unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &key, &name, REG_SZ.0, data, size) }.ok()
 }
 
-/// Marks a path in `WM_COPYDATA`, which any program can send.
-const PATH_DATA: usize = 0x4D69_6E63;
+/// What Minching is started for, by Windows or from the jump list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    File(PathBuf),
+    Today,
+    QuickNote,
+}
 
-pub fn received_path(lparam: LPARAM) -> Option<PathBuf> {
+/// These mark a `Request` in `WM_COPYDATA`, which any program can send.
+const PATH_DATA: usize = 0x4D69_6E63;
+const TODAY_DATA: usize = PATH_DATA + 1;
+const QUICK_NOTE_DATA: usize = PATH_DATA + 2;
+
+pub fn received_request(lparam: LPARAM) -> Option<Request> {
     unsafe {
         let data = &*(lparam.0 as *const COPYDATASTRUCT);
-        if data.dwData != PATH_DATA || data.lpData.is_null() {
-            return None;
+        match data.dwData {
+            TODAY_DATA => return Some(Request::Today),
+            QUICK_NOTE_DATA => return Some(Request::QuickNote),
+            PATH_DATA if !data.lpData.is_null() => {}
+            _ => return None,
         }
         let units = data.cbData as usize / 2;
         let path = std::slice::from_raw_parts(data.lpData.cast::<u16>(), units);
-        Some(OsString::from_wide(path).into())
+        Some(Request::File(OsString::from_wide(path).into()))
     }
 }
 
@@ -454,20 +468,33 @@ impl SingleInstance {
         }
     }
 
+    /// Separates the taskbar icon and jump list of this state folder from those of others.
+    pub fn use_own_taskbar_icon(&self) {
+        let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(&self.name) };
+    }
+
     /// Lets `hand_over` find the window of this process.
     pub fn mark(&self, window: HWND) {
         let _ = unsafe { SetPropW(window, &self.name, Some(HANDLE(window.0))) };
     }
 
-    /// Gives a path to the process that uses this state folder.
-    pub fn hand_over(state_dir: &Path, path: &Path) {
+    /// Gives a request to the process that uses this state folder.
+    pub fn hand_over(state_dir: &Path, request: &Request) {
         let name = HSTRING::from(Self::name(state_dir));
+        let (kind, path) = match request {
+            Request::File(path) => (PATH_DATA, path.as_path()),
+            Request::Today => (TODAY_DATA, Path::new("")),
+            Request::QuickNote => (QUICK_NOTE_DATA, Path::new("")),
+        };
         let path: Vec<u16> = path.as_os_str().encode_wide().collect();
         let data = COPYDATASTRUCT {
-            dwData: PATH_DATA,
+            dwData: kind,
             cbData: size_of_val(&path[..]) as u32,
             lpData: path.as_ptr().cast_mut().cast(),
         };
+        // This process was started by the user, so it may pass on the right to come to the
+        // foreground.
+        let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
         // That process may still be starting.
         for _ in 0..100 {
             if let Some(window) = marked_window(&name) {

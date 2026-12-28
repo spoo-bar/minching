@@ -1,5 +1,6 @@
 mod app;
 mod frame;
+mod jump;
 mod paint;
 mod paragraph;
 mod search;
@@ -11,12 +12,13 @@ mod view;
 mod watch;
 
 use app::Action;
+use jump::JumpList;
 use shell::{Command, Graphics, Messages, Places, Shared, Shell};
 use std::cell::{OnceCell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::thread;
-use system::{SingleInstance, Trace};
+use system::{Request, SingleInstance, Trace};
 use tsf::TextInput;
 use windows::Win32::Foundation::{E_FAIL, HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
@@ -36,8 +38,8 @@ pub struct Options {
     pub tray: bool,
     /// Ends the Minching that is running, and does nothing else.
     pub quit: bool,
-    /// A file to open, in this Minching or in the one that is running.
-    pub file: Option<PathBuf>,
+    /// What to do, in this Minching or in the one that is running.
+    pub request: Option<Request>,
 }
 
 impl Options {
@@ -51,8 +53,10 @@ impl Options {
                 Some("--trace") => options.trace = true,
                 Some("--tray") => options.tray = true,
                 Some("--quit") => options.quit = true,
+                Some("--today") => options.request = Some(Request::Today),
+                Some("--quick") => options.request = Some(Request::QuickNote),
                 Some(option) if option.starts_with("--") => {}
-                _ => options.file = Some(PathBuf::from(arg)),
+                _ => options.request = Some(Request::File(PathBuf::from(arg))),
             }
         }
         options
@@ -85,22 +89,37 @@ impl Minching {
     pub fn start(options: Options) -> Result<Option<Self>> {
         let is_portable = options.state_dir.is_some();
         let state_dir = match options.state_dir {
-            Some(dir) => dir,
+            // The jump list starts Minching in another folder.
+            Some(dir) => std::path::absolute(&dir).unwrap_or(dir),
             None => system::known_folder(&FOLDERID_LocalAppData)?.join("Minching"),
         };
         if options.quit {
             SingleInstance::ask_to_quit(&state_dir);
             return Ok(None);
         }
-        let is_hidden = options.tray && options.file.is_none();
+        let wants_quick_note = options.request == Some(Request::QuickNote);
+        let is_hidden = wants_quick_note || options.tray && options.request.is_none();
         let Some(instance) = SingleInstance::claim(&state_dir, !is_hidden) else {
-            if let Some(file) = options.file {
-                // The other process may be in a different folder.
-                let file = std::path::absolute(&file).unwrap_or(file);
-                SingleInstance::hand_over(&state_dir, &file);
+            if let Some(mut request) = options.request {
+                if let Request::File(file) = &mut request {
+                    // The other process may be in a different folder.
+                    *file = std::path::absolute(&file).unwrap_or(file.clone());
+                }
+                SingleInstance::hand_over(&state_dir, &request);
             }
             return Ok(None);
         };
+        let notes_dir = options.notes_dir;
+        let notes_dir = notes_dir.map(|dir| std::path::absolute(&dir).unwrap_or(dir));
+        let mut jump_options = String::new();
+        if is_portable {
+            jump_options += &format!("--state-dir {} ", jump::quoted(&state_dir));
+            // Otherwise this copy would change the jump list of the usual one.
+            instance.use_own_taskbar_icon();
+        }
+        if let Some(dir) = &notes_dir {
+            jump_options += &format!("--notes-dir {} ", jump::quoted(dir));
+        }
         // These two take the longest, so they run beside everything else.
         let graphics = Rc::new(Graphics::start());
         let fonts = thread::spawn(view::Fonts::load);
@@ -113,10 +132,10 @@ impl Minching {
                 Error::new(E_FAIL, message)
             })?,
             settings_file,
-            notes_dir: options.notes_dir,
+            notes_dir,
             default_notes_dir: system::known_folder(&FOLDERID_Documents)?.join("Notes"),
             is_portable,
-            file: options.file,
+            request: options.request,
         };
         let shared = Shared {
             places: Rc::new(RefCell::new(places)),
@@ -127,6 +146,7 @@ impl Minching {
                 taskbar: tray::taskbar_message(),
             },
             trace: options.trace.then_some(Trace),
+            jump: Rc::new(JumpList::new(jump_options, options.trace.then_some(Trace))),
         };
 
         let (window, connect) = open_window("Minching")?;
@@ -150,6 +170,9 @@ impl Minching {
         };
         if is_hidden {
             minching.start_background();
+        }
+        if wants_quick_note {
+            minching.shell.queue(Command::QuickNote);
         }
         Ok(Some(minching))
     }

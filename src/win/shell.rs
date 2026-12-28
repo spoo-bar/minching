@@ -7,8 +7,9 @@ use super::app::{
     WM_FOLDER_CHANGED, WM_LIBRARY,
 };
 use super::frame;
+use super::jump::JumpList;
 use super::paint::Painter;
-use super::system::{self, Trace};
+use super::system::{self, Request, Trace};
 use super::tray::{Tray, TrayChoice, WM_TRAY};
 use super::tsf::TextInput;
 use super::view::{Fonts, LINE_HEIGHT};
@@ -82,8 +83,8 @@ pub enum Command {
     /// Opens the quick note in the big window.
     OpenFullSize,
     TrayMenu,
-    /// Opens a file by its path, which Windows passed on.
-    OpenFile(PathBuf),
+    /// Does what another start of Minching was for.
+    Serve(Request),
     Close,
     /// Ends the app. Without `ask`, also when a note cannot be saved.
     Quit {
@@ -98,6 +99,7 @@ pub struct Shared {
     pub graphics: Rc<Graphics>,
     pub messages: Messages,
     pub trace: Option<Trace>,
+    pub jump: Rc<JumpList>,
 }
 
 /// Messages with numbers that Windows chooses.
@@ -155,8 +157,8 @@ pub struct Places {
     pub default_notes_dir: PathBuf,
     /// The settings are not in their usual place, so this copy must not change how Windows starts.
     pub is_portable: bool,
-    /// From the command line, to open first.
-    pub file: Option<PathBuf>,
+    /// From the command line, to do first.
+    pub request: Option<Request>,
 }
 
 impl Places {
@@ -213,6 +215,7 @@ pub struct Shell {
     /// The main window's quick note, and the other way round.
     other: RefCell<Weak<Shell>>,
     tray: RefCell<Option<Tray>>,
+    jump: Rc<JumpList>,
     /// The window has been on the screen, so it is set up.
     was_shown: Cell<bool>,
     /// The first note was opened as a file, so it is there to be read.
@@ -250,6 +253,7 @@ impl Shell {
             graphics,
             messages,
             trace,
+            jump,
         } = shared;
         let colors = UISettings::new()?;
         let (mode, accent) = system::appearance(&colors)?;
@@ -260,13 +264,21 @@ impl Shell {
             let places = places.borrow();
             (store::quick_note(&places.notes_dir()), places.folder())
         } else {
-            let file = places.borrow_mut().file.take();
+            let request = places.borrow_mut().request.take();
             let places = places.borrow();
-            let opened =
-                file.map(|file| store::open_path(&store::resolve(&places.notes_dir(), &file)));
+            let dir = places.notes_dir();
+            let is_file = matches!(request, Some(Request::File(_)));
+            let opened = match request {
+                Some(Request::File(file)) => Some(store::open_path(&store::resolve(&dir, &file))),
+                Some(Request::Today) => {
+                    let today = system::local_date(SystemTime::now());
+                    Some(store::open_day(&dir, today, &system::day_title(today)))
+                }
+                Some(Request::QuickNote) | None => None,
+            };
             match opened {
                 Some(Ok(note)) => {
-                    opened_file = Some(Ok(()));
+                    opened_file = is_file.then_some(Ok(()));
                     (note, places.folder())
                 }
                 opened => {
@@ -285,6 +297,7 @@ impl Shell {
             is_quick,
             other: RefCell::default(),
             tray: RefCell::default(),
+            jump,
             was_shown: Cell::new(false),
             starts_at_top: Cell::new(matches!(opened_file, Some(Ok(())))),
             is_ready: Cell::new(false),
@@ -433,7 +446,12 @@ impl Shell {
                 self.follow(path.map(Choice::TakeOver));
             }
             Command::TrayMenu => self.ask_tray(),
-            Command::OpenFile(path) => {
+            Command::Serve(Request::QuickNote) => self.queue(Command::QuickNote),
+            Command::Serve(Request::Today) => {
+                self.come_forward();
+                self.follow(Some(Choice::Today));
+            }
+            Command::Serve(Request::File(path)) => {
                 self.come_forward();
                 let path = store::resolve(&self.places.borrow().notes_dir(), &path);
                 let is_open = self.with(|app| app.is_open(&path)) == Some(true);
@@ -1173,6 +1191,9 @@ impl Shell {
                 if let (Some(count), Some(trace)) = (count, &self.trace) {
                     trace.line(format_args!("library {count}"));
                 }
+                if let Some(notes) = self.with(|app| app.recent_notes()).flatten() {
+                    self.jump.show(notes);
+                }
             }
             WM_COLORS => self.colors_changed(),
             WM_SETTINGCHANGE => {
@@ -1181,8 +1202,8 @@ impl Shell {
             }
 
             WM_COPYDATA => {
-                let path = system::received_path(lparam)?;
-                self.queue(Command::OpenFile(path));
+                let request = system::received_request(lparam)?;
+                self.queue(Command::Serve(request));
                 return Some(1);
             }
             WM_HOTKEY => self.queue(Command::QuickNote),
