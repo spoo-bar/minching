@@ -1,4 +1,4 @@
-use crate::library::Date;
+use crate::date::Date;
 use crate::theme::{AccentShades, Mode, Rgb};
 use std::ffi::OsString;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -10,6 +10,10 @@ use windows::UI::ViewManagement::{UIColorType, UISettings};
 use windows::Win32::Foundation::{
     E_ABORT, ERROR_ALREADY_EXISTS, FILETIME, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND,
     LPARAM, SYSTEMTIME, WPARAM,
+};
+use windows::Win32::Globalization::{
+    DATE_MONTHDAY, ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx, GetUserDefaultUILanguage,
+    LCIDToLocaleName,
 };
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
@@ -164,6 +168,32 @@ pub fn local_date(time: SystemTime) -> Date {
         month: local.wMonth as u8,
         day: local.wDay as u8,
     }
+}
+
+/// Such as Monday, 21 December, in the language of Windows.
+pub fn day_title(day: Date) -> String {
+    let day = SYSTEMTIME {
+        wYear: day.year as u16,
+        wMonth: day.month.into(),
+        wDay: day.day.into(),
+        ..Default::default()
+    };
+    // As long as Windows allows a language's name to be.
+    let mut language = [0; 85];
+    let language = unsafe {
+        LCIDToLocaleName(GetUserDefaultUILanguage().into(), Some(&mut language), 0);
+        PCWSTR(language.as_ptr())
+    };
+    let format = |flags, pattern| {
+        let mut text = [0; 80];
+        let length =
+            unsafe { GetDateFormatEx(language, flags, Some(&day), pattern, Some(&mut text), None) };
+        // The length includes the null at the end.
+        String::from_utf16_lossy(&text[..(length.max(1) - 1) as usize])
+    };
+    let weekday = format(ENUM_DATE_FORMATS_FLAGS(0), w!("dddd"));
+    let rest = format(DATE_MONTHDAY, PCWSTR::null());
+    format!("{weekday}, {rest}")
 }
 
 /// Text in memory ends its lines with \n only.

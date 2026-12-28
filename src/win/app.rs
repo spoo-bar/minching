@@ -5,8 +5,9 @@ use super::view::{Caret, Fonts, Hit, View};
 use super::watch::FolderWatch;
 use crate::autosave::{Autosaver, FileEvent};
 use crate::chrome::Chrome;
+use crate::date::Date;
 use crate::document::{Change, Document, EditKind, Selection};
-use crate::library::{Librarian, Library, Suggestion};
+use crate::library::{Entry, Librarian, Library, Suggestion};
 use crate::markdown::{self, Line};
 use crate::store::{self, OpenNote};
 use crate::theme::Palette;
@@ -56,6 +57,8 @@ pub enum Choice {
     Delete,
     /// The note that was open before.
     Previous,
+    /// Today's daily note.
+    Today,
 }
 
 /// What a hashtag or link in a note leads to.
@@ -266,7 +269,11 @@ impl App {
         self.save_error.clone().or_else(|| self.note.notice.clone())
     }
     pub fn offers_folder(&self) -> bool {
-        !self.note.exists && self.search.is_none() && self.notice().is_none()
+        // A daily note starts with its title, and does not offer this.
+        !self.note.exists
+            && self.search.is_none()
+            && self.text().len_chars() == 0
+            && self.notice().is_none()
     }
     /// The folder to mention while no note exists yet.
     pub fn new_note_folder(&self) -> Option<&str> {
@@ -1170,6 +1177,31 @@ impl App {
 
     fn titles(&self) -> Titles<'_> {
         Titles::new(self.library.as_ref(), &self.note.path, self.doc.text())
+    }
+
+    /// From a daily note, the one before or after it.
+    pub fn choose_day(&self, later: bool) -> Option<Choice> {
+        let note = self.day_beside(later)?;
+        Some(Choice::Open(note.path.clone()))
+    }
+
+    fn day_beside(&self, later: bool) -> Option<&Entry> {
+        if self.search.is_some() {
+            return None;
+        }
+        let day = Date::of_daily_note(&self.note.path)?;
+        let library = self.library.as_ref()?;
+        library.day_beside(day, later).map(|note| &**note)
+    }
+
+    /// The title of the daily note that Alt+Up leads to.
+    pub fn earlier_day(&self) -> Option<String> {
+        self.day_beside(false).map(|note| note.title.clone())
+    }
+
+    /// Whether this is the open note, with or without a file.
+    pub fn is_open(&self, path: &Path) -> bool {
+        self.note.path == path
     }
 
     /// The title of the note that Alt+Left leads to.

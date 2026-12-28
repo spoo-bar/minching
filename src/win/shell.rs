@@ -21,6 +21,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::SystemTime;
 use windows::Foundation::TypedEventHandler;
 use windows::UI::ViewManagement::UISettings;
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, POINT, RECT, WPARAM};
@@ -61,6 +62,12 @@ pub enum Command {
     FollowAt(Vector2),
     /// Goes back to the note that was open before.
     Previous,
+    /// Opens today's daily note.
+    Today,
+    /// From a daily note, opens the next one, or the one before.
+    Day {
+        later: bool,
+    },
     FinishStart,
     Close,
 }
@@ -293,6 +300,10 @@ impl Shell {
                     }),
                 }
             }
+            Command::Today => self.follow(Some(Choice::Today)),
+            Command::Day { later } => {
+                self.follow(self.with(|app| app.choose_day(later)).flatten());
+            }
             Command::Previous => self.follow(Some(Choice::Previous)),
             Command::FinishStart => self.finish_start(),
             Command::Close => self.close(),
@@ -308,6 +319,9 @@ impl Shell {
     fn follow(&self, choice: Option<Choice>) {
         let Some(choice) = choice else { return };
         self.end_composition();
+        let dir = self.places.borrow().notes_dir();
+        let today = system::local_date(SystemTime::now());
+        let today_path = dir.join(format!("{}.md", today.file_stem()));
         match choice {
             Choice::Stay => {
                 self.with(App::close_search);
@@ -315,6 +329,10 @@ impl Shell {
             }
             Choice::Tag(tag) => {
                 self.with(|app| app.search_tag(&tag));
+                return;
+            }
+            Choice::Today if self.with(|app| app.is_open(&today_path)) == Some(true) => {
+                self.with(App::close_search);
                 return;
             }
             _ => {}
@@ -328,7 +346,7 @@ impl Shell {
         let mut deleted = None;
         let is_back = matches!(choice, Choice::Previous);
         let left = self.with(|app| app.note_path()).flatten();
-        let (opened, is_new) = match choice {
+        let (opened, stays_at_end) = match choice {
             Choice::Delete => {
                 // After the save above, so that the Recycle Bin gets the latest text.
                 let Some(Some(path)) = self.with(|app| app.note_path()) else {
@@ -338,15 +356,16 @@ impl Shell {
                     self.with(|app| app.set_notice(format!("Not deleted: {}", error.message())));
                     return;
                 }
-                let dir = self.places.borrow().notes_dir();
                 deleted = Some(path);
                 (store::open_last_note(&dir, None), false)
             }
-            Choice::Create(title) => {
-                let dir = self.places.borrow().notes_dir();
-                (store::create(&dir, &title), true)
-            }
+            Choice::Create(title) => (store::create(&dir, &title), true),
             Choice::Open(path) => (store::open_path(&path), false),
+            // The caret goes to the end, where the day goes on.
+            Choice::Today => {
+                let title = system::day_title(today);
+                (store::open_day(&dir, today, &title), true)
+            }
             Choice::Previous => {
                 // Another program may have moved or deleted some of them.
                 let mut previous = std::iter::from_fn(|| self.with(App::take_previous).flatten());
@@ -355,10 +374,7 @@ impl Shell {
                 };
                 (Ok(note), false)
             }
-            Choice::CreateTagged(tag) => {
-                let dir = self.places.borrow().notes_dir();
-                (store::create_tagged(&dir, &tag), true)
-            }
+            Choice::CreateTagged(tag) => (store::create_tagged(&dir, &tag), true),
             Choice::Stay | Choice::Tag(_) => return,
         };
         self.with(|app| match opened {
@@ -367,7 +383,7 @@ impl Shell {
                 let selection = app.open_note(&note, folder);
                 if is_back {
                     app.go_back_to(selection.unwrap_or_default());
-                } else if !is_new {
+                } else if !stays_at_end {
                     app.go_to_start();
                 }
                 match (&deleted, left) {
@@ -671,6 +687,8 @@ impl Shell {
             // Alt with another key. Ctrl with Alt is AltGr, which types characters.
             WM_SYSKEYDOWN if !is_down(VK_CONTROL) => match VIRTUAL_KEY(wparam.0 as u16) {
                 VK_LEFT => self.queue(Command::Previous),
+                VK_UP => self.queue(Command::Day { later: false }),
+                VK_DOWN => self.queue(Command::Day { later: true }),
                 _ => return None,
             },
             // Alt on its own opens a menu, which this window does not have. Windows would still
@@ -962,6 +980,7 @@ fn key_command(key: WPARAM) -> Option<Command> {
         (VK_INSERT, true, false) | (VK_C, true, false) => Command::Copy,
         (VK_INSERT, false, true) | (VK_V, true, false) => Command::Paste,
         (VK_K, true, false) => Command::Search,
+        (VK_D, true, false) => Command::Today,
         (VK_ESCAPE, false, false) => Command::Back,
         (VK_RETURN, true, false) => Command::CtrlEnter,
         (VK_A, true, false) => Command::Act(Action::SelectAll),
