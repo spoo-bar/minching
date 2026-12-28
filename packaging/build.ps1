@@ -27,7 +27,7 @@ $tools = $sdk.Directory.FullName
 $layout = 'target\msix'
 if (Test-Path $layout) { Remove-Item -Recurse -Force $layout }
 New-Item -ItemType Directory $layout | Out-Null
-Copy-Item $exe, assets\OFL.txt $layout
+Copy-Item $exe $layout
 Copy-Item LICENSE "$layout\LICENSE.txt"
 Copy-Item -Recurse packaging\msix\Assets $layout
 

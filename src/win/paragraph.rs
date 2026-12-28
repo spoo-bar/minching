@@ -9,7 +9,7 @@ use windows_canvas::{Rect, Vector2};
 use windows_text::{FontWeight, TextFormat, TextLayout};
 
 const MARKER_GAP: f32 = 12.0;
-const BOX_SIZE: f32 = 18.0;
+const BOX_SIZE: f32 = 20.0;
 /// The body keeps at least this width, however deep a list item is indented.
 const NARROWEST: f32 = 60.0;
 
@@ -252,10 +252,14 @@ impl Paragraph {
         rects
     }
 
-    /// The rectangles of all `errors`. They are kept, because most keys change only one line.
+    /// The rectangles of all `errors`, down to the baseline of each. They are kept, because most keys change only one line.
     pub fn error_rects(&mut self, errors: &[Range<usize>]) -> &[Rect] {
         if self.errors.0 != errors {
             let rects = errors.iter().flat_map(|error| self.rects(error.clone()));
+            let rects = rects.map(|rect| Rect {
+                bottom: rect.top + self.baseline,
+                ..rect
+            });
             self.errors = (errors.to_vec(), rects.collect());
         }
         &self.errors.1

@@ -578,8 +578,8 @@ fn a_link_is_dotted_until_its_note_exists() {
     let session = Session::launch(&folders);
     session.expect_line("library 2");
     let hint = match session.latest("mode ").as_str() {
-        "dark" => [0x8B, 0x98, 0x96],
-        _ => [0x5C, 0x67, 0x65],
+        "dark" => [0xCC, 0xCC, 0xCC],
+        _ => [0x5C, 0x5C, 0x5C],
     };
     let underline = |shot: &Shot, line: f32| {
         let (left, top) = column(shot.size().0);
@@ -625,8 +625,8 @@ fn hashtags_are_underlined_and_code_is_plain() {
     let shot = Shot::take(&session, "hashtag");
     let (left, top) = column(shot.size().0);
     let hint = match session.latest("mode ").as_str() {
-        "dark" => [0x8B, 0x98, 0x96],
-        _ => [0x5C, 0x67, 0x65],
+        "dark" => [0xCC, 0xCC, 0xCC],
+        _ => [0x5C, 0x5C, 0x5C],
     };
     let line = |number: f32| Area {
         left: left - 40.0,
@@ -767,9 +767,25 @@ fn search_replaces_the_note_on_the_screen() {
     Shot::take(&session, "search-empty");
     session.type_text("tea");
     let shot = Shot::take(&session, "search");
-    check_only_text(&session, &shot);
     let page = page_color(&session);
     let (left, top) = column(shot.size().0);
+    // The mark at the left edge of the selected row, which is the first one.
+    // Rows reach 16 past the column, so that their text lines up with it. The column's edge is
+    // rounded to a whole pixel.
+    let mark = Area {
+        left: left - 17.0,
+        top: top + 38.0 + 26.0,
+        right: left - 12.0,
+        bottom: top + 38.0 + 26.0 + 48.0,
+    };
+    check_colors(&session, &shot, |x, y| {
+        (mark.left..mark.right).contains(&x) && (mark.top..mark.bottom).contains(&y)
+    });
+    let accent = parse_color(&session.latest("caret "));
+    assert!(
+        shot.count(&mark, accent) > 15,
+        "the selected row has no mark"
+    );
     let row = |top: f32, height: f32| Area {
         left: left + 2.0,
         top,
@@ -804,9 +820,10 @@ fn markdown_is_styled() {
     let shot = Shot::take(&session, "styled");
     let (left, top) = column(shot.size().0);
     let (text, hint) = match session.latest("mode ").as_str() {
-        "dark" => ([0xD6, 0xDE, 0xDB], [0x8B, 0x98, 0x96]),
-        _ => ([0x1C, 0x26, 0x25], [0x5C, 0x67, 0x65]),
+        "dark" => ([0xFF, 0xFF, 0xFF], [0xCC, 0xCC, 0xCC]),
+        _ => ([0x1A, 0x1A, 0x1A], [0x5C, 0x5C, 0x5C]),
     };
+    let accent = parse_color(&session.latest("caret "));
     let row = |from: f32, height: f32| Area {
         left,
         top: top + from,
@@ -847,7 +864,7 @@ fn markdown_is_styled() {
             right: left + 15.0,
             bottom: row.top + 21.0,
         };
-        shot.count(&inner, hint)
+        shot.count(&inner, accent)
     };
     assert_eq!(filled(&open), 0, "an open checkbox is not empty");
     assert!(filled(&done) > 50, "a ticked checkbox is not filled");
@@ -1132,12 +1149,17 @@ fn column(width: f32) -> (f32, f32) {
 
 fn page_color(session: &Session) -> Color {
     match session.latest("mode ").as_str() {
-        "dark" => [0x16, 0x20, 0x1F],
-        _ => [0xF3, 0xF5, 0xF4],
+        "dark" => [0x20, 0x20, 0x20],
+        _ => [0xF3, 0xF3, 0xF3],
     }
 }
 
 fn check_only_text(session: &Session, shot: &Shot) {
+    check_colors(session, shot, |_, _| false);
+}
+
+/// Like `check_only_text`, but `may_be_accent` says where else the accent may be.
+fn check_colors(session: &Session, shot: &Shot, may_be_accent: impl Fn(f32, f32) -> bool) {
     let page = page_color(session);
     let caret = parse_color(&session.latest("caret "));
     let (width, height) = shot.size();
@@ -1175,6 +1197,7 @@ fn check_only_text(session: &Session, shot: &Shot) {
     );
     let colorful = shot
         .pixels(&shot.inside())
+        .filter(|&(x, y, _)| !may_be_accent(x, y))
         .find(|pixel| pixel.2 != caret && saturation(pixel.2) > 24);
     assert_eq!(colorful, None, "something besides the caret has a colour");
 }
