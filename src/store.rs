@@ -1,5 +1,3 @@
-//! Reads and writes notes. A crash or a second program never costs any text.
-
 use crate::date::Date;
 use crate::markdown;
 use ropey::Rope;
@@ -56,7 +54,6 @@ pub struct OpenNote {
 }
 
 impl OpenNote {
-    /// A note that has a file.
     fn from_file(path: PathBuf, contents: Contents) -> Self {
         Self {
             path,
@@ -67,7 +64,6 @@ impl OpenNote {
         }
     }
 
-    /// A note that gets a file at `path` once something is typed.
     fn without_file(path: PathBuf, text: String) -> Self {
         Self {
             path,
@@ -144,7 +140,6 @@ pub(crate) fn notes(dir: &Path) -> io::Result<impl Iterator<Item = fs::DirEntry>
     Ok(fs::read_dir(dir)?.filter_map(Result::ok).filter(is_note))
 }
 
-/// The same error, with the file that it is about.
 fn naming(path: &Path, error: &io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
@@ -177,7 +172,6 @@ pub fn read_note(path: &Path) -> io::Result<Option<Contents>> {
     }
 }
 
-/// For Note: Note.md, Note 2.md, Note 3.md and so on.
 fn numbered(dir: &Path, stem: &str) -> impl Iterator<Item = PathBuf> {
     let others = (2u64..).map(move |number| format!("{stem} {number}.md"));
     std::iter::once(format!("{stem}.md"))
@@ -195,7 +189,6 @@ fn copy_names(path: &Path) -> impl Iterator<Item = PathBuf> {
     })
 }
 
-/// Tries one name after the other until `attempt` returns something. The names never end.
 fn first_success<T>(
     mut names: impl Iterator<Item = PathBuf>,
     mut attempt: impl FnMut(PathBuf) -> io::Result<Option<T>>,
@@ -205,7 +198,6 @@ fn first_success<T>(
         .expect("there is always another name")
 }
 
-/// Writes a file under the first of these names that no file has, and returns its path.
 fn write_under_free_name(
     names: impl Iterator<Item = PathBuf>,
     bytes: &[u8],
@@ -327,13 +319,12 @@ fn stem_for(title: &str) -> Option<String> {
     let stem = cut.trim_matches([' ', '.']);
     match stem {
         "" => None,
-        _ if is_device(stem) => Some(format!("_{stem}")),
+        _ if is_reserved_device_name(stem) => Some(format!("_{stem}")),
         _ => Some(stem.to_owned()),
     }
 }
 
-/// Whether Windows takes a file with this name for a device, such as CON or COM1.
-fn is_device(stem: &str) -> bool {
+fn is_reserved_device_name(stem: &str) -> bool {
     let name = stem.split('.').next().unwrap_or_default();
     let name = name.trim_end().to_uppercase();
     let port = name
@@ -544,7 +535,6 @@ fn write_to_disk(
     file.into_inner()?.sync_all()
 }
 
-/// Returns `false` if there is a file at `to` already. Both files then stay as they are.
 fn move_unless_taken(from: &Path, to: &Path) -> io::Result<bool> {
     match move_into_place(from, to, Existing::Keep) {
         Ok(()) => Ok(true),

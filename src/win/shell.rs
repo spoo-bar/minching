@@ -107,10 +107,10 @@ impl Shell {
             note,
             folder,
             at_top,
-            problem,
+            request_error,
         } = FirstNote::open(opens, &places)?;
         let mut app = App::new(hwnd, is_quick, fonts, palette, reduced_motion, note, folder);
-        if let Some(error) = problem {
+        if let Some(error) = request_error {
             app.set_notice(format!("Not opened: {error}"));
         }
         let shell = Self {

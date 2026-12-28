@@ -311,10 +311,8 @@ impl Drop for Session<'_> {
     }
 }
 
-/// The memory that only one process uses, in MB.
 pub struct Memory {
     pub in_ram: f64,
-    /// With what Windows moved out of RAM.
     pub all: f64,
 }
 

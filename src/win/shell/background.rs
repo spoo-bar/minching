@@ -1,6 +1,3 @@
-//! What the main window sets up for the time when no window is open: the tray and the keys for a
-//! quick note.
-
 use super::Shell;
 use super::command::Command;
 use crate::settings::QuickNoteKeys;

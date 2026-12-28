@@ -1,5 +1,3 @@
-//! What a window shows and does, without its messages: the text, the open note and the search.
-
 mod completion;
 mod composition;
 mod links;
@@ -351,7 +349,7 @@ impl App {
                 self.edit(|doc| Some(doc.replace(range, "", EditKind::Deleting)));
             }
             Action::SelectAll => {
-                let head = Caret::new(self.text().len_chars());
+                let head = Caret::downstream(self.text().len_chars());
                 self.select(0, head);
             }
             Action::Move {

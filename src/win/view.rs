@@ -14,7 +14,6 @@ use windows_text::{
 };
 
 pub const LINE_HEIGHT: f32 = 30.0;
-/// Between the footer and the left and right edge of the window.
 pub const FOOTER_MARGIN: f32 = 28.0;
 pub const FOOTER_HEIGHT: f32 = 20.0;
 const CARET_WIDTH: f32 = 2.0;
@@ -96,8 +95,7 @@ pub struct Caret {
 }
 
 impl Caret {
-    /// At a soft wrap this is the start of the second line.
-    pub fn new(at: usize) -> Self {
+    pub fn downstream(at: usize) -> Self {
         Self {
             at,
             upstream: false,
@@ -474,7 +472,6 @@ impl View {
         visible
     }
 
-    /// The y at which a paragraph starts. `None` when it is out of sight.
     fn top_of(&mut self, doc: &Document, line: usize) -> Option<f32> {
         let mut visible = self.visible(doc).into_iter();
         visible
@@ -482,7 +479,6 @@ impl View {
             .map(|(_, top)| top)
     }
 
-    /// Calls `draw` for each visible paragraph, with its top left.
     pub fn draw_text(&mut self, doc: &Document, mut draw: impl FnMut(Vector2, &Paragraph)) {
         let x = self.left();
         let visible = self.visible(doc);
@@ -596,12 +592,10 @@ impl View {
         Some((area, format))
     }
 
-    /// The y at which the footer starts.
     pub fn footer_top(&self) -> f32 {
         self.size.y - 40.0
     }
 
-    /// Where a text at the left end of the footer goes.
     pub fn footer_label(&self, label: &str) -> Rect {
         let room = (self.size.x - 2.0 * FOOTER_MARGIN).max(1.0);
         let layout = TextLayout::new(label, &self.fonts.footer, room, FOOTER_HEIGHT);

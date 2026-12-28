@@ -1,5 +1,3 @@
-//! The open windows, and those still to open.
-
 use super::Shell;
 use crate::settings::WorkspacePlacement;
 use crate::store::OpenNote;

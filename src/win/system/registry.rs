@@ -1,5 +1,3 @@
-//! What Minchu keeps and reads in the registry of Windows.
-
 use std::os::windows::ffi::OsStrExt;
 use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows::Win32::System::Registry::{

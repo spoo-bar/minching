@@ -1,5 +1,3 @@
-//! Keys that open a quick note from any app.
-
 use std::fmt;
 use std::str::FromStr;
 
@@ -17,28 +15,27 @@ impl Shortcut {
         Self {
             ctrl: true,
             alt: true,
-            ..Self::N
+            ..Self::JUST_N
         },
         Self {
             ctrl: true,
             alt: true,
             shift: true,
-            ..Self::N
+            ..Self::JUST_N
         },
         Self {
             alt: true,
             win: true,
-            ..Self::N
+            ..Self::JUST_N
         },
         Self {
             ctrl: true,
             win: true,
-            ..Self::N
+            ..Self::JUST_N
         },
     ];
 
-    /// The letter alone, with nothing held.
-    const N: Self = Self {
+    const JUST_N: Self = Self {
         ctrl: false,
         alt: false,
         shift: false,
@@ -66,7 +63,6 @@ impl fmt::Display for Shortcut {
     }
 }
 
-/// The text is not a shortcut such as Ctrl+Alt+N.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParseShortcutError;
 
@@ -83,7 +79,7 @@ impl FromStr for Shortcut {
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let (held, key) = text.rsplit_once('+').ok_or(ParseShortcutError)?;
-        let mut shortcut = Self::N;
+        let mut shortcut = Self::JUST_N;
         for name in held.split('+') {
             match name.trim().to_ascii_lowercase().as_str() {
                 "ctrl" => shortcut.ctrl = true,

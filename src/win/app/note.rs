@@ -1,5 +1,3 @@
-//! The open note and its file: opening another one, and what other programs change.
-
 use super::{App, Postbox, WM_FILE_EVENT, WM_FOLDER_CHANGED};
 use crate::autosave::{Autosaver, FileEvent};
 use crate::document::{Change, Document, Selection};
@@ -25,7 +23,6 @@ pub(super) struct Note {
 }
 
 impl Note {
-    /// The library with the open note as it is in the window. A file from elsewhere is not in it.
     pub(super) fn added_to(&self, library: &Library, text: String) -> Library {
         if self.is_outside() {
             library.clone()

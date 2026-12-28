@@ -1,5 +1,3 @@
-//! Days on the calendar, for daily notes and the dates in the search.
-
 use std::ops::Range;
 use std::path::Path;
 

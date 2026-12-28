@@ -1,5 +1,3 @@
-//! The window procedure and the keyboard.
-
 use super::Shell;
 use super::command::Command;
 use super::mouse::{CLIENT, TIMER_DRAG};
@@ -24,7 +22,6 @@ pub(super) fn is_down(key: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(key.0.into()) < 0 }
 }
 
-/// What a key does together with Alt.
 fn alt_key_command(key: WPARAM) -> Option<Command> {
     match VIRTUAL_KEY(key.0 as u16) {
         VK_LEFT => Some(Command::Previous),
@@ -34,7 +31,6 @@ fn alt_key_command(key: WPARAM) -> Option<Command> {
     }
 }
 
-/// What a key does alone, or together with Ctrl or Shift.
 fn key_command(key: WPARAM) -> Option<Command> {
     // Ctrl with Alt is AltGr, which types characters.
     if is_down(VK_MENU) {
@@ -231,7 +227,6 @@ impl Shell {
         }
     }
 
-    /// The new taskbar does not have the icon yet.
     fn taskbar_restarted(&self) {
         let added = self.tray.borrow().as_ref().map(Tray::add);
         if added.is_none() && self.is_ready.get() {
@@ -239,7 +234,6 @@ impl Shell {
         }
     }
 
-    /// Lets go of everything that needs the window.
     fn destroyed(&self) {
         if let Some(input) = self.text_input() {
             input.close();

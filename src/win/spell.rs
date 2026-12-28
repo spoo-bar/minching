@@ -28,8 +28,13 @@ struct Answer {
     lines: Vec<(String, Errors)>,
 }
 
+struct Check {
+    generation: u32,
+    lines: Vec<String>,
+}
+
 enum Request {
-    Check(u32, Vec<String>),
+    Check(Check),
     Suggest(String, Sender<Vec<String>>),
     Learn(String),
 }
@@ -78,7 +83,10 @@ impl Spelling {
         }
         self.asked.clone_from(&lines);
         let (requests, _) = self.worker.get_or_insert_with(|| start(window));
-        let _ = requests.send(Request::Check(self.generation, lines));
+        let _ = requests.send(Request::Check(Check {
+            generation: self.generation,
+            lines,
+        }));
     }
 
     pub fn take_answers(&mut self) -> bool {
@@ -132,7 +140,9 @@ fn start(window: Postbox) -> (Sender<Request>, Receiver<Answer>) {
             Vec::new()
         };
         while let Ok(request) = inbox.recv() {
-            let Some((generation, lines)) = serve(&checkers, request, &inbox) else {
+            let Some(Check { generation, lines }) =
+                serve_until_newest_check(&checkers, request, &inbox)
+            else {
                 continue;
             };
             let checked = lines.into_iter().map(|line| {
@@ -152,17 +162,15 @@ fn start(window: Postbox) -> (Sender<Request>, Receiver<Answer>) {
     (requests, answers)
 }
 
-/// Serves this request and all that wait, apart from the lines to check. Returns the newest of
-/// those with their generation.
-fn serve(
+fn serve_until_newest_check(
     checkers: &[ISpellChecker],
     request: Request,
     inbox: &Receiver<Request>,
-) -> Option<(u32, Vec<String>)> {
+) -> Option<Check> {
     let mut latest = None;
     for request in std::iter::once(request).chain(inbox.try_iter()) {
         match request {
-            Request::Check(generation, lines) => latest = Some((generation, lines)),
+            Request::Check(check) => latest = Some(check),
             Request::Suggest(word, sender) => {
                 let _ = sender.send(suggest(checkers, &word));
             }

@@ -1,5 +1,3 @@
-//! The small window for a quick note.
-
 use super::Shell;
 use super::command::Command;
 use crate::store;

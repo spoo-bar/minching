@@ -1,5 +1,3 @@
-//! Ways to complete the hashtag or link that is being typed.
-
 use super::App;
 use crate::document::{EditKind, Selection};
 use crate::markdown::{self, Line};

@@ -1,5 +1,3 @@
-//! Only one Minchu runs for each state folder. Another start hands over what it was for.
-
 use std::ffi::OsString;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};

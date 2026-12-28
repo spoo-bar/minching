@@ -205,14 +205,12 @@ impl<R: Fn(FileEvent)> NoteFile<R> {
         self.unnamed = None;
     }
 
-    /// The window now shows this version of the file.
     fn accept(&mut self, format: FileFormat, version: Version) {
         self.format = format;
         self.version = Some(version);
         self.unnamed = None;
     }
 
-    /// Offers the window what another program saved, if there is anything new.
     fn look(&self, received: u64) -> io::Result<()> {
         if let Some(contents) = store::read_note(&self.path)?
             && Some(contents.version) != self.version
@@ -259,16 +257,12 @@ impl Drop for LinkUpdates {
     }
 }
 
-/// Everything the save thread still has to do.
 struct SaveThread<R> {
     file: NoteFile<R>,
     unsaved: Option<Unsaved>,
-    /// When to check whether another program changed the file.
     look_due: Option<Instant>,
-    /// How many texts have arrived from the window.
-    received: u64,
-    /// An edit is finished, so the file can be named after the title once the text is saved.
-    is_finished: bool,
+    texts_received: u64,
+    naming_due: bool,
 }
 
 impl<R: Fn(FileEvent)> SaveThread<R> {
@@ -277,12 +271,11 @@ impl<R: Fn(FileEvent)> SaveThread<R> {
             file,
             unsaved: None,
             look_due: None,
-            received: 0,
-            is_finished: false,
+            texts_received: 0,
+            naming_due: false,
         }
     }
 
-    /// Runs until the window is done with the note.
     fn run(mut self, inbox: &Receiver<Message>) {
         loop {
             match self.next_message(inbox) {
@@ -293,31 +286,29 @@ impl<R: Fn(FileEvent)> SaveThread<R> {
                 }
                 Ok(Message::Accepted { format, version }) => self.file.accept(format, version),
                 Ok(Message::Finished) => {
-                    self.is_finished = true;
-                    // Otherwise the save that is due names the file.
+                    self.naming_due = true;
                     if self.unsaved.is_none() {
-                        let _ = self.catch_up();
+                        let _ = self.save_or_look_then_name();
                     }
                 }
                 Ok(Message::Flush(reply)) => {
-                    self.is_finished = true;
-                    let result = self.catch_up();
+                    self.naming_due = true;
+                    let result = self.save_or_look_then_name();
                     self.file.links = LinkUpdates::default();
                     let _ = reply.send(result);
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    let _ = self.catch_up();
+                    let _ = self.save_or_look_then_name();
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    self.is_finished = true;
-                    let _ = self.catch_up();
+                    self.naming_due = true;
+                    let _ = self.save_or_look_then_name();
                     return;
                 }
             }
         }
     }
 
-    /// Waits for a message, but only until something is due.
     fn next_message(&self, inbox: &Receiver<Message>) -> Result<Message, RecvTimeoutError> {
         let save_due = self.unsaved.as_ref().map(|unsaved| unsaved.due);
         let Some(due) = save_due.or(self.look_due) else {
@@ -331,10 +322,9 @@ impl<R: Fn(FileEvent)> SaveThread<R> {
     }
 
     fn text_changed(&mut self, text: Rope) {
-        self.received += 1;
+        self.texts_received += 1;
         self.file.unnamed = Some(text.clone());
         match &mut self.unsaved {
-            // The first change decides when to save.
             Some(unsaved) => unsaved.text = text,
             None => {
                 let due = Instant::now() + SAVE_AFTER;
@@ -343,9 +333,7 @@ impl<R: Fn(FileEvent)> SaveThread<R> {
         }
     }
 
-    /// Saves the text, or without a new one looks at the file if that is due. Then names the file
-    /// if it is time. Returns the result of the save.
-    fn catch_up(&mut self) -> io::Result<()> {
+    fn save_or_look_then_name(&mut self) -> io::Result<()> {
         let result = match self.unsaved.take() {
             Some(Unsaved { text, .. }) => self.save_or_retry_later(text),
             None => {
@@ -353,7 +341,7 @@ impl<R: Fn(FileEvent)> SaveThread<R> {
                 Ok(())
             }
         };
-        if self.unsaved.is_none() && std::mem::take(&mut self.is_finished) {
+        if self.unsaved.is_none() && std::mem::take(&mut self.naming_due) {
             self.file.name();
         }
         result
@@ -369,7 +357,7 @@ impl<R: Fn(FileEvent)> SaveThread<R> {
     }
 
     fn look_if_due(&mut self) {
-        if self.look_due.take().is_some() && self.file.look(self.received).is_err() {
+        if self.look_due.take().is_some() && self.file.look(self.texts_received).is_err() {
             self.look_due = Some(Instant::now() + RETRY_AFTER);
         }
     }

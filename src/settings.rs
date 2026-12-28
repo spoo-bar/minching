@@ -1,5 +1,3 @@
-//! The settings file.
-
 use crate::shortcut::Shortcut;
 use crate::store::{is_missing, read_patiently, replace_file};
 use std::io::{self, Write};
@@ -66,12 +64,10 @@ impl Settings {
         Ok(settings)
     }
 
-    /// Takes over one line of the file. A damaged value changes nothing.
     fn set(&mut self, name: &str, value: &str) {
         match name {
             "notes_dir" if !value.is_empty() => self.notes_dir = Some(value.into()),
-            // Only a name, so that the note is in the notes folder.
-            "last_note" if Path::new(value).file_name() == Some(value.as_ref()) => {
+            "last_note" if is_bare_file_name(value) => {
                 self.last_note = Some(value.into());
             }
             "quick_note" if value == "off" => self.quick_note = QuickNoteKeys(None),
@@ -119,6 +115,10 @@ impl Settings {
             Ok(())
         })
     }
+}
+
+fn is_bare_file_name(text: &str) -> bool {
+    Path::new(text).file_name() == Some(text.as_ref())
 }
 
 #[cfg(test)]

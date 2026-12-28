@@ -52,7 +52,6 @@ pub fn prose(line: &str) -> String {
     blank_out(&prose, names)
 }
 
-/// The parts of a line that are symbols, code, hashtags, links or addresses.
 fn not_prose(line: &str) -> Vec<Range<usize>> {
     let parsed = Line::parse(line);
     let mut hidden = parsed.tags;
@@ -85,7 +84,6 @@ fn not_prose(line: &str) -> Vec<Range<usize>> {
     hidden
 }
 
-/// The text with a space in place of every byte in `hidden`.
 fn blank_out(text: &str, hidden: Vec<Range<usize>>) -> String {
     let mut bytes = text.as_bytes().to_vec();
     for range in hidden {
@@ -94,7 +92,6 @@ fn blank_out(text: &str, hidden: Vec<Range<usize>>) -> String {
     String::from_utf8(bytes).unwrap_or_default()
 }
 
-/// The words of a text, each with where it starts.
 fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut next = 0;
     text.split_inclusive(char::is_whitespace).map(move |word| {
@@ -128,7 +125,6 @@ pub fn title<L: AsRef<str>>(lines: impl IntoIterator<Item = L>) -> Option<String
     })
 }
 
-/// The body of a line, without the symbols around bold text.
 fn without_symbols(line: &str, parsed: &Line) -> String {
     let mut text = String::new();
     let mut at = parsed.body;
@@ -264,7 +260,6 @@ pub fn links(text: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
-/// The lines that belong to no code block, each with where it starts.
 fn lines_outside_code(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut code = CodeBlocks::default();
     let mut next = 0;
@@ -351,7 +346,6 @@ impl CodeBlocks {
     }
 }
 
-/// What kind of line this is, and where its body starts.
 fn block(line: &str) -> (Block, usize) {
     heading(line)
         .or_else(|| task(line))
@@ -359,7 +353,6 @@ fn block(line: &str) -> (Block, usize) {
         .unwrap_or((Block::Text, 0))
 }
 
-/// `# A heading`, with up to six symbols.
 fn heading(line: &str) -> Option<(Block, usize)> {
     let hashes = run(line, 0, '#');
     let level = u8::try_from(hashes)
@@ -369,7 +362,6 @@ fn heading(line: &str) -> Option<(Block, usize)> {
     has_space.then_some((Block::Heading(level), hashes + 1))
 }
 
-/// `- [ ] a task`, or the same without the bullet.
 fn task(line: &str) -> Option<(Block, usize)> {
     let start = indentation(line);
     let brackets = after_bullet(line, start).unwrap_or(start);
@@ -382,7 +374,6 @@ fn task(line: &str) -> Option<(Block, usize)> {
     Some((Block::Task(Task { start, state, done }), brackets + 4))
 }
 
-/// `- an item`, or a numbered one such as `1. an item`.
 fn item(line: &str) -> Option<(Block, usize)> {
     let start = indentation(line);
     let body = after_bullet(line, start).or_else(|| after_number(line, start))?;
@@ -462,17 +453,14 @@ fn closing(line: &str, open: usize, mark: &str) -> Option<usize> {
     None
 }
 
-/// The character that starts at byte `at`. `None` at the end of the line.
 fn char_at(line: &str, at: usize) -> Option<char> {
     line[at..].chars().next()
 }
 
-/// Skips a backslash and the character that it escapes.
 fn after_escape(line: &str, at: usize) -> usize {
     at + 1 + char_at(line, at + 1).map_or(0, char::len_utf8)
 }
 
-/// How many times `symbol` stands there in a row.
 fn run(line: &str, at: usize, symbol: char) -> usize {
     line[at..].len() - line[at..].trim_start_matches(symbol).len()
 }

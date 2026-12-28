@@ -1,5 +1,3 @@
-//! Opening notes: what a link, a row of the search or another start of Minchu leads to.
-
 use super::Shell;
 use super::open_windows::NewWindow;
 use crate::autosave::FileEvent;
@@ -10,20 +8,16 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// The note that comes next in a window.
 struct Next {
     opened: io::Result<OpenNote>,
     arrival: Arrival,
-    /// The note that was open before is in the Recycle Bin.
     deleted: Option<PathBuf>,
 }
 
-/// Where the caret goes in the next note.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Arrival {
     Start,
     End,
-    /// Where it was when the note was open before.
     Back,
 }
 
@@ -77,7 +71,7 @@ impl Shell {
     pub(super) fn follow(&self, choice: Option<Choice>) {
         let Some(choice) = choice else { return };
         self.end_composition();
-        if self.follow_without_opening(&choice) {
+        if self.is_followed_without_opening(&choice) {
             return;
         }
         let saved = self.with(|app| app.flush().is_ok());
@@ -92,8 +86,7 @@ impl Shell {
         }
     }
 
-    /// Follows a choice that needs no other note in this window. `false` if it does need one.
-    fn follow_without_opening(&self, choice: &Choice) -> bool {
+    fn is_followed_without_opening(&self, choice: &Choice) -> bool {
         match choice {
             Choice::Stay => {
                 self.with(App::close_search);
@@ -117,12 +110,17 @@ impl Shell {
         }
     }
 
-    /// Opens the note that a choice leads to. `None` if this window keeps the note it has.
     fn open_choice(&self, choice: Choice) -> Option<Next> {
         let dir = self.places.borrow().notes_dir();
         let (opened, arrival) = match choice {
-            Choice::Delete => return self.delete_note(&dir),
-            Choice::Previous => (Ok(self.reopen_previous()?), Arrival::Back),
+            Choice::Delete => return self.delete_saved_note(&dir),
+            Choice::Previous => {
+                let note = self.reopen_previous()?;
+                if self.switch_to(&note.path) {
+                    return None;
+                }
+                (Ok(note), Arrival::Back)
+            }
             Choice::Open(path) => (store::open_path(&path), Arrival::Start),
             Choice::TakeOver(path) => (store::open_path(&path), Arrival::End),
             Choice::Create(title) => (store::create(&dir, &title), Arrival::End),
@@ -141,9 +139,7 @@ impl Shell {
         })
     }
 
-    /// Moves the open note to the Recycle Bin, and opens the one that changed last.
-    fn delete_note(&self, dir: &Path) -> Option<Next> {
-        // After the note was saved, so that the Recycle Bin gets the latest text.
+    fn delete_saved_note(&self, dir: &Path) -> Option<Next> {
         let path = self.with(|app| app.note_path()).flatten()?;
         if let Err(error) = system::recycle(self.hwnd, &path) {
             self.with(|app| app.set_notice(format!("Not deleted: {}", error.message())));
@@ -165,15 +161,11 @@ impl Shell {
         })
     }
 
-    /// The last note on the trail that can still be opened. `None` without one, or if another
-    /// window shows it.
     fn reopen_previous(&self) -> Option<OpenNote> {
         let mut previous = std::iter::from_fn(|| self.with(App::take_previous).flatten());
-        let note = previous.find_map(|path| store::open_path(&path).ok())?;
-        (!self.switch_to(&note.path)).then_some(note)
+        previous.find_map(|path| store::open_path(&path).ok())
     }
 
-    /// Shows the next note in the place of the one at `left`.
     fn show_next(&self, next: Next, left: Option<PathBuf>) {
         let folder = self.places.borrow().folder();
         self.with(|app| {

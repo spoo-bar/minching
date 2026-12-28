@@ -1,5 +1,3 @@
-//! Saving everything before a window closes or Minchu quits.
-
 use super::Shell;
 use crate::win::{frame, system};
 use windows::Win32::UI::WindowsAndMessaging::*;

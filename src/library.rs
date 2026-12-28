@@ -41,7 +41,6 @@ impl Entry {
         }
     }
 
-    /// How well this note matches a folded query, and where if only its text does.
     fn rank(&self, query: &str) -> Option<(Rank, Option<Range<usize>>)> {
         match self.folded_title.find(query) {
             Some(0) if self.folded_title.len() == query.len() => Some((Rank::WholeTitle, None)),
@@ -102,7 +101,6 @@ impl Library {
         };
         let mut notes: Vec<_> = files.filter_map(read).collect();
         notes.sort_by(|a, b| {
-            // The newest first.
             b.modified
                 .cmp(&a.modified)
                 .then_with(|| a.title.cmp(&b.title))
@@ -276,13 +274,11 @@ impl Library {
                 Some((rank, matching(note, at)))
             })
             .collect();
-        // The sort is stable, so equals stay in their order.
         ranked.sort_by_key(|(rank, _)| *rank);
         ranked.into_iter().map(|(_, found)| found).collect()
     }
 }
 
-/// Where a note matches a query, the best place first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Rank {
     WholeTitle,
@@ -352,7 +348,7 @@ impl Librarian {
         thread::spawn(move || {
             let mut library = Library::read(&dir, &Library::default());
             publish(library.clone());
-            while let Some(request) = next_request(&inbox) {
+            while let Some(request) = next_merged_request(&inbox) {
                 let new = Library::read(&dir, &library);
                 let is_news = !new.is_same(&library);
                 library = new;
@@ -373,9 +369,7 @@ impl Librarian {
     }
 }
 
-/// Waits until the notes must be read. All that ask for it to happen soon are answered together,
-/// unless one asks for it now. `None` once the librarian is gone.
-fn next_request(inbox: &Receiver<Request>) -> Option<Request> {
+fn next_merged_request(inbox: &Receiver<Request>) -> Option<Request> {
     let mut request = inbox.recv().ok()?;
     let due = Instant::now() + SOON;
     while request == Request::Soon {

@@ -1,5 +1,3 @@
-//! Which of the visible words are misspelled, and how to correct them.
-
 use super::{App, Postbox, line_text};
 use crate::document::EditKind;
 use std::ops::Range;

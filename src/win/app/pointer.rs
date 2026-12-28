@@ -1,5 +1,3 @@
-//! The mouse pointer, what it is over, and the window buttons that appear when it moves.
-
 use super::{App, Control, FOLDER_LINK, TIMER_CHROME};
 use crate::win::frame;
 use std::time::Instant;

@@ -1,5 +1,3 @@
-//! Where the hashtags and links of a note lead, and the days beside a daily note.
-
 use super::App;
 use super::searching::Choice;
 use crate::date::Date;

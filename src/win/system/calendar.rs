@@ -1,5 +1,3 @@
-//! The user's calendar and language.
-
 use crate::date::Date;
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};

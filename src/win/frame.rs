@@ -184,7 +184,6 @@ pub fn prepare(hwnd: HWND) -> Result<()> {
     unsafe { SetWindowPos(hwnd, None, 0, 0, 0, 0, flags) }
 }
 
-/// Moves and resizes a window, without the focus and whatever is in front of it.
 pub fn move_to(hwnd: HWND, place: RECT) -> Result<()> {
     let (width, height) = (place.right - place.left, place.bottom - place.top);
     let flags = SWP_NOZORDER | SWP_NOACTIVATE;

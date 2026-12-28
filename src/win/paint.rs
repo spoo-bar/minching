@@ -1,5 +1,3 @@
-//! Draws a frame: the note or the search, the window buttons and the footer.
-
 use super::app::{App, Control, FOLDER_LINK, Target, Titles};
 use super::frame::{self, BUTTONS};
 use super::paragraph::{Checkbox, Paragraph};
@@ -139,7 +137,6 @@ fn notes(count: usize) -> String {
     }
 }
 
-/// What a row of the search says, and the note at its right end.
 fn row_texts(row: &Row, today: Date) -> (String, String) {
     match row {
         Row::Note(found) => {
@@ -159,7 +156,6 @@ fn row_texts(row: &Row, today: Date) -> (String, String) {
     }
 }
 
-/// A key or what it does, on one line of the footer.
 fn key_layout(text: &str, app: &App) -> TextLayout {
     TextLayout::new(text, &app.view().fonts().footer, 1000.0, FOOTER_HEIGHT)
 }
@@ -509,7 +505,6 @@ impl Canvas<'_> {
         at.x - BETWEEN
     }
 
-    /// Shows keys at the left end of the footer. Returns where they end.
     fn keys_at_left(&self, keys: &[(&str, &str)], app: &App, opacity: f32) -> f32 {
         let place = Vector2 {
             x: FOOTER_MARGIN,
@@ -540,7 +535,6 @@ impl Canvas<'_> {
         }
     }
 
-    /// The line at the bottom. A notice comes first, and most of the rest fades with `opacity`.
     fn footer(&self, app: &mut App, opacity: f32) {
         if let Some(notice) = app.notice() {
             self.footer_label(app, &notice, app.palette.text, 1.0);
@@ -562,7 +556,6 @@ impl Canvas<'_> {
         }
     }
 
-    /// What there is to say about a note while nothing else is going on.
     fn note_footer(&self, app: &mut App, opacity: f32) {
         let end = if let Some(target) = app.target_at_caret() {
             let action = match target {
@@ -577,19 +570,18 @@ impl Canvas<'_> {
             let underline = Rect::from_xywh(label.left, y, label.width(), 1.0);
             let ink = self.paint(app.palette.hint, opacity);
             self.session.fill_rect(&underline, ink);
-            self.way_back(app, opacity, label.right)
+            self.extend_with_way_back(app, opacity, label.right)
         } else {
             let label = match app.word_count() {
                 1 => "1 word".into(),
                 count => format!("{count} words"),
             };
             let label = self.footer_label(app, &label, app.palette.hint, opacity);
-            self.way_back(app, opacity, label.right)
+            self.extend_with_way_back(app, opacity, label.right)
         };
         self.keys_at_right(&GENERAL_KEYS, app, opacity, end);
     }
 
-    /// Shows a text at the left end of the footer. Returns where it is.
     fn footer_label(&self, app: &App, label: &str, ink: Rgb, opacity: f32) -> Rect {
         const ROUNDING_SLACK: f32 = 1.0;
         let rect = app.view().footer_label(label);
@@ -611,9 +603,7 @@ impl Canvas<'_> {
         rect
     }
 
-    /// Shows the key that leads to the day before or to the previous note, if there is one, after
-    /// `end`. Returns where the left part of the footer ends then.
-    fn way_back(&self, app: &App, opacity: f32, end: f32) -> f32 {
+    fn extend_with_way_back(&self, app: &App, opacity: f32, end: f32) -> f32 {
         let day = app.earlier_day().map(|title| ("Alt Up", title));
         let back = || app.previous_title().map(|title| ("Alt Left", title));
         let Some((key, title)) = day.or_else(back) else {

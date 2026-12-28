@@ -189,7 +189,6 @@ fn measure(contender: Contender, program: &Path, scratch: &Scratch) -> Result<Ru
     })
 }
 
-/// The first window of `exe` that was not there `before`.
 fn wait_for_window(before: &[HWND], exe: &str) -> Result<HWND> {
     let deadline = Instant::now() + PATIENCE;
     loop {

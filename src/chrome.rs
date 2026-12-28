@@ -1,5 +1,3 @@
-//! When the window buttons and the footer are visible. They fade in when the mouse moves.
-
 use std::time::{Duration, Instant};
 
 pub const VISIBLE_FOR: Duration = Duration::from_secs(2);

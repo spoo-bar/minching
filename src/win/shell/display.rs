@@ -1,5 +1,3 @@
-//! Showing the window, drawing it, and following the colours and scale of Windows.
-
 use super::Shell;
 use super::command::Command;
 use crate::theme::{Mode, Palette};

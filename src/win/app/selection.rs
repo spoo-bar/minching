@@ -1,5 +1,3 @@
-//! The caret and the selection: where they are on the screen, and how keys and the mouse move them.
-
 use super::{App, Motion};
 use crate::document::Selection;
 use crate::win::view::{Caret, Hit};
@@ -83,12 +81,12 @@ impl App {
 
     pub fn go_to_end(&mut self) {
         let end = self.text().len_chars();
-        self.select(end, Caret::new(end));
+        self.select(end, Caret::downstream(end));
         self.show_caret();
     }
 
     pub fn go_back_to(&mut self, selection: Selection) {
-        let head = Caret::new(selection.head);
+        let head = Caret::downstream(selection.head);
         self.select(selection.anchor, head);
         self.show_caret();
     }
@@ -107,8 +105,8 @@ impl App {
         });
         self.goal_x = goal_x;
         let caret = match motion {
-            Motion::Left if !extend && !range.is_empty() => Caret::new(range.start),
-            Motion::Right if !extend && !range.is_empty() => Caret::new(range.end),
+            Motion::Left if !extend && !range.is_empty() => Caret::downstream(range.start),
+            Motion::Right if !extend && !range.is_empty() => Caret::downstream(range.end),
             _ => self.target(motion),
         };
         match motion {

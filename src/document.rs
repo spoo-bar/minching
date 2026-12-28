@@ -35,7 +35,6 @@ pub struct Change {
 }
 
 impl Change {
-    /// Replaces the whole text.
     pub fn of_everything(before: &Rope, after: &Rope) -> Self {
         Self {
             start: 0,

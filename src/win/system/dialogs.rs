@@ -1,5 +1,3 @@
-//! The dialogs of Windows.
-
 use super::take_path;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{E_ABORT, HWND};

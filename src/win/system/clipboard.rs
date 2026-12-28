@@ -1,5 +1,3 @@
-//! Copies and pastes text.
-
 use std::time::Duration;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{

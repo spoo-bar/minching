@@ -1,6 +1,3 @@
-//! What text services change, such as the emoji panel or input for Japanese. They know what they
-//! changed, so only the new layout is reported back to them.
-
 use super::App;
 use crate::document::{EditKind, Selection};
 use std::ops::Range;

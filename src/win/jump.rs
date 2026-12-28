@@ -62,7 +62,6 @@ impl JumpList {
     }
 }
 
-/// Writes the list whenever other notes arrive.
 fn keep_writing(options: &str, trace: Option<Trace>, inbox: &Receiver<Vec<RecentNote>>) {
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     let mut removed = HashMap::new();
@@ -120,7 +119,6 @@ fn write(
     }
 }
 
-/// The arguments tell the rows apart.
 fn arguments_of(link: &IShellLinkW) -> Result<String> {
     let mut text = [0u16; 2048];
     unsafe { link.GetArguments(&mut text) }?;
@@ -128,7 +126,6 @@ fn arguments_of(link: &IShellLinkW) -> Result<String> {
     Ok(String::from_utf16_lossy(&text[..end]))
 }
 
-/// A row that starts Minchu with these arguments.
 fn link(title: &str, arguments: &str) -> Result<IShellLinkW> {
     let exe = HSTRING::from(std::env::current_exe()?.as_path());
     unsafe {

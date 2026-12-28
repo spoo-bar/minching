@@ -1,5 +1,3 @@
-//! What the mouse does in the text and on the window buttons.
-
 use super::Shell;
 use super::command::Command;
 use super::messages::is_down;
@@ -44,8 +42,6 @@ impl Shell {
         }
     }
 
-    /// Where a message in the client area says that the mouse is: on the screen in pixels, and in
-    /// the client area in DIPs.
     fn mouse_place(&self, lparam: LPARAM) -> (POINT, Vector2) {
         let mut screen = frame::point(lparam);
         let _ = unsafe { ClientToScreen(self.hwnd, &mut screen) };

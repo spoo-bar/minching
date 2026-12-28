@@ -1,5 +1,3 @@
-//! What the main loop does for a window, one at a time.
-
 use crate::win::app::Action;
 use crate::win::system::Request;
 use std::path::PathBuf;

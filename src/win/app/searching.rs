@@ -1,5 +1,3 @@
-//! The search, which takes the place of the note, and the library that it looks in.
-
 use super::{Action, App, Postbox, WM_LIBRARY};
 use crate::document::{Document, EditKind};
 use crate::library::Librarian;

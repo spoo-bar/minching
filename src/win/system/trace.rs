@@ -1,5 +1,3 @@
-//! Lines on the standard output for the tests and minchu-perf.
-
 use crate::theme::{Mode, Rgb};
 use std::io::Write;
 use windows::Win32::Graphics::Dwm::DwmFlush;

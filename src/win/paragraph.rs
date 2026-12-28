@@ -34,13 +34,11 @@ pub struct Paragraph {
     pub height: f32,
 }
 
-/// The word of a hashtag or the title of a link, in the body's offsets.
 struct Underlined {
     range: Range<usize>,
     is_link: bool,
 }
 
-/// The misspelled words of the latest request, and where they are.
 #[derive(Default)]
 struct ErrorRects {
     errors: Vec<Range<usize>>,
@@ -254,8 +252,6 @@ impl Paragraph {
         rects
     }
 
-    /// The rectangles of all `errors`, down to the baseline of each. They are kept, because most
-    /// keys change only one line.
     pub fn error_rects(&mut self, errors: &[Range<usize>]) -> &[Rect] {
         if self.errors.errors != errors {
             let rects = errors.iter().flat_map(|error| self.rects(error.clone()));

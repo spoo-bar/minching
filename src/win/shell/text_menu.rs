@@ -1,5 +1,3 @@
-//! The menu of the text.
-
 use super::Shell;
 use super::command::Command;
 use crate::win::app::{Action, App};

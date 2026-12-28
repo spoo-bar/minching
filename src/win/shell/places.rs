@@ -1,5 +1,3 @@
-//! Where the notes and the settings are.
-
 use super::open_windows::{NewWindow, Opens};
 use crate::date::Date;
 use crate::settings::Settings;
@@ -31,7 +29,6 @@ impl Places {
             .clone()
     }
 
-    /// Where the daily note of a day is, if it exists.
     pub(super) fn day_path(&self, day: Date) -> PathBuf {
         self.notes_dir().join(format!("{}.md", day.file_stem()))
     }
@@ -65,14 +62,11 @@ impl Places {
     }
 }
 
-/// The note that a new window starts with.
 pub(super) struct FirstNote {
     pub(super) note: OpenNote,
     pub(super) folder: Folder,
-    /// It was opened as a file, so it is there to be read.
     pub(super) at_top: bool,
-    /// Why the note that was asked for is not the one that opened.
-    pub(super) problem: Option<io::Error>,
+    pub(super) request_error: Option<io::Error>,
 }
 
 impl FirstNote {
@@ -86,11 +80,10 @@ impl FirstNote {
             note,
             folder: places.borrow().folder(),
             at_top,
-            problem: None,
+            request_error: None,
         })
     }
 
-    /// The note from the command line, or without a readable one the note that was open last.
     fn of_main_window(places: &RefCell<Places>) -> Result<Self> {
         let request = places.borrow_mut().request.take();
         let places = places.borrow();
@@ -104,13 +97,13 @@ impl FirstNote {
             }
             Some(Request::QuickNote) | None => None,
         };
-        let problem = match requested {
+        let request_error = match requested {
             Some(Ok(note)) => {
                 return Ok(Self {
                     note,
                     folder: places.folder(),
                     at_top,
-                    problem: None,
+                    request_error: None,
                 });
             }
             Some(Err(error)) => Some(error),
@@ -123,7 +116,7 @@ impl FirstNote {
             note,
             folder,
             at_top: false,
-            problem,
+            request_error,
         })
     }
 }

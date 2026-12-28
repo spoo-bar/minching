@@ -1,5 +1,3 @@
-//! What Minchu asks of Windows, apart from its windows and text input.
-
 mod calendar;
 mod clipboard;
 mod dialogs;
