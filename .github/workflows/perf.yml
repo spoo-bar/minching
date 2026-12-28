@@ -60,7 +60,7 @@ jobs:
             fi
           done
           printf 'No baseline, because no earlier commit has an app to compare with.\n\n' >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/cache@v5
+      - uses: actions/cache@v6
         id: built
         if: steps.baseline.outputs.commit
         with:
