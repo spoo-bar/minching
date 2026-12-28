@@ -131,9 +131,11 @@ impl Search {
     pub fn row(&self, index: usize) -> Option<&Row> {
         self.rows.get(index)
     }
+
     pub fn selected(&self) -> usize {
         self.selected
     }
+
     pub fn select(&mut self, index: usize) {
         self.selected = index.min(self.rows.len().saturating_sub(1));
     }

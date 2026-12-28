@@ -16,21 +16,37 @@ impl Shortcut {
     /// The shortcuts to choose from. Ctrl+Alt is the same as AltGr and types characters on some
     /// keyboards, so there are others. The first one is the default.
     pub const CHOICES: [Self; 4] = [
-        Self::new(true, true, false, false),
-        Self::new(true, true, true, false),
-        Self::new(false, true, false, true),
-        Self::new(true, false, false, true),
+        Self {
+            ctrl: true,
+            alt: true,
+            ..Self::N
+        },
+        Self {
+            ctrl: true,
+            alt: true,
+            shift: true,
+            ..Self::N
+        },
+        Self {
+            alt: true,
+            win: true,
+            ..Self::N
+        },
+        Self {
+            ctrl: true,
+            win: true,
+            ..Self::N
+        },
     ];
 
-    const fn new(ctrl: bool, alt: bool, shift: bool, win: bool) -> Self {
-        Self {
-            ctrl,
-            alt,
-            shift,
-            win,
-            key: 'N',
-        }
-    }
+    /// The letter alone, with nothing held.
+    const N: Self = Self {
+        ctrl: false,
+        alt: false,
+        shift: false,
+        win: false,
+        key: 'N',
+    };
 
     /// For people, like the other keys in the app: Ctrl Alt N.
     pub fn label(self) -> String {
@@ -53,19 +69,31 @@ impl fmt::Display for Shortcut {
     }
 }
 
-impl FromStr for Shortcut {
-    type Err = ();
+/// The text is not a shortcut such as Ctrl+Alt+N.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParseShortcutError;
 
-    fn from_str(text: &str) -> Result<Self, ()> {
-        let (held, key) = text.rsplit_once('+').ok_or(())?;
-        let mut shortcut = Self::new(false, false, false, false);
+impl fmt::Display for ParseShortcutError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a shortcut needs Ctrl, Alt or Win and one letter or digit, such as Ctrl+Alt+N")
+    }
+}
+
+impl std::error::Error for ParseShortcutError {}
+
+impl FromStr for Shortcut {
+    type Err = ParseShortcutError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (held, key) = text.rsplit_once('+').ok_or(ParseShortcutError)?;
+        let mut shortcut = Self::N;
         for name in held.split('+') {
             match name.trim().to_ascii_lowercase().as_str() {
                 "ctrl" => shortcut.ctrl = true,
                 "alt" => shortcut.alt = true,
                 "shift" => shortcut.shift = true,
                 "win" => shortcut.win = true,
-                _ => return Err(()),
+                _ => return Err(ParseShortcutError),
             }
         }
         let mut key = key.trim().chars();
@@ -73,11 +101,11 @@ impl FromStr for Shortcut {
             (Some(key), None) if key.is_ascii_alphanumeric() => {
                 shortcut.key = key.to_ascii_uppercase();
             }
-            _ => return Err(()),
+            _ => return Err(ParseShortcutError),
         }
         // Shift with a letter only types it.
         let is_safe = shortcut.ctrl || shortcut.alt || shortcut.win;
-        is_safe.then_some(shortcut).ok_or(())
+        is_safe.then_some(shortcut).ok_or(ParseShortcutError)
     }
 }
 
@@ -100,7 +128,11 @@ mod tests {
         for text in [
             "", "N", "Shift+N", "Ctrl+", "Ctrl+NN", "Ctrl+ü", "Hyper+N", "+N",
         ] {
-            assert_eq!(text.parse::<Shortcut>(), Err(()), "{text:?}");
+            assert_eq!(
+                text.parse::<Shortcut>(),
+                Err(ParseShortcutError),
+                "{text:?}"
+            );
         }
     }
 }

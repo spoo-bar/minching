@@ -275,19 +275,23 @@ impl Minchu {
     pub fn hwnd(&self) -> HWND {
         self.shell.hwnd()
     }
+
     #[doc(hidden)]
     pub fn text(&self) -> String {
         let text = self.shell.with(|app| app.text().to_string());
         text.unwrap_or_default()
     }
+
     #[doc(hidden)]
     pub fn text_input(&self) -> Option<&TextInput> {
         self.shell.text_input()
     }
+
     #[doc(hidden)]
     pub fn search(&self) {
         self.shell.queue(Command::Search);
     }
+
     #[doc(hidden)]
     pub fn undo(&self) {
         self.shell.queue(Command::Act(Action::Undo));

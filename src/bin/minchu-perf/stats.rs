@@ -66,6 +66,7 @@ impl Random {
         self.0 ^= self.0 << 17;
         self.0
     }
+
     fn resample(&mut self, values: &[f64]) -> Vec<f64> {
         let len = values.len() as u64;
         values

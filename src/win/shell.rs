@@ -419,12 +419,15 @@ impl Shell {
     pub fn hwnd(&self) -> HWND {
         self.hwnd
     }
+
     pub fn is_closed(&self) -> bool {
         self.is_closed.get()
     }
+
     fn is_visible(&self) -> bool {
         unsafe { IsWindowVisible(self.hwnd) }.as_bool()
     }
+
     pub fn text_input(&self) -> Option<&TextInput> {
         self.text_input.get()
     }

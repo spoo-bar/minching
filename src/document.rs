@@ -19,9 +19,11 @@ impl Selection {
             head: at,
         }
     }
+
     pub fn range(self) -> Range<usize> {
         self.anchor.min(self.head)..self.anchor.max(self.head)
     }
+
     pub fn is_empty(self) -> bool {
         self.anchor == self.head
     }
@@ -89,12 +91,15 @@ impl Document {
             group: None,
         }
     }
+
     pub fn text(&self) -> &Rope {
         &self.text
     }
+
     pub fn selection(&self) -> Selection {
         self.selection
     }
+
     /// Clamps to the text and ends the current typing run.
     pub fn set_selection(&mut self, selection: Selection) {
         let len = self.text.len_chars();
@@ -107,6 +112,7 @@ impl Document {
             self.run = Run::Ended;
         }
     }
+
     /// Replaces `range` and leaves the caret after the inserted text.
     pub fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Change {
         let change = Change {
@@ -139,6 +145,7 @@ impl Document {
         };
         change
     }
+
     /// Edits until the matching `end_group` undo as one step. An IME composition is one group.
     pub fn begin_group(&mut self) {
         if self.group.is_none() {
@@ -146,6 +153,7 @@ impl Document {
             self.run = Run::Ended;
         }
     }
+
     pub fn end_group(&mut self) {
         if let Some(before) = self.group.take()
             && before.0 != self.text
@@ -153,6 +161,7 @@ impl Document {
             self.push_step(before);
         }
     }
+
     /// `None` when there is nothing to undo. Closes an open group first.
     pub fn undo(&mut self) -> Option<Change> {
         self.end_group();
@@ -162,6 +171,7 @@ impl Document {
         self.redo.push(step);
         Some(change)
     }
+
     pub fn redo(&mut self) -> Option<Change> {
         self.end_group();
         let mut step = self.redo.pop()?;
@@ -175,6 +185,7 @@ impl Document {
     pub fn reload(&mut self, text: &str) -> Change {
         self.exchange(Rope::from_str(text))
     }
+
     /// Ticks the checkbox of `line`, or clears it. `None` if the line has none.
     pub fn tick(&mut self, line: usize) -> Option<Change> {
         let checkbox = self.checkbox(line)?;
@@ -183,6 +194,7 @@ impl Document {
         text.insert_char(checkbox.state, if checkbox.done { ' ' } else { 'x' });
         Some(self.exchange(text))
     }
+
     /// Moves an offset out of the symbols that a checkbox hides, to the end or the start of them.
     pub fn outside_checkbox(&self, at: usize, forward: bool) -> usize {
         match self.checkbox(self.text.char_to_line(at)) {
@@ -211,6 +223,7 @@ impl Document {
             done: task.done,
         })
     }
+
     /// Shows `text` instead, as one undo step. The selection stays with the text around it.
     fn exchange(&mut self, text: Rope) -> Change {
         self.end_group();
@@ -247,6 +260,7 @@ impl Document {
             .flatten()
             .map_or(start, |byte| start + line[..byte].chars().count())
     }
+
     pub fn next_grapheme(&self, at: usize) -> usize {
         let (start, line) = self.line_around(at);
         let byte = char_to_byte(&line, at - start);
@@ -259,6 +273,7 @@ impl Document {
             .flatten()
             .map_or(at + 1, |next| at + line[byte..next].chars().count())
     }
+
     /// The start of the word before `at`, as Ctrl+Left moves in Windows. A line end is a stop too.
     pub fn prev_word(&self, at: usize) -> usize {
         let (start, line) = self.line_around(at);
@@ -273,6 +288,7 @@ impl Document {
             .last()
             .unwrap_or(start)
     }
+
     /// The start of the word after `at`, as Ctrl+Right moves in Windows. A line end is a stop too.
     pub fn next_word(&self, at: usize) -> usize {
         let (start, line) = self.line_around(at);
@@ -287,6 +303,7 @@ impl Document {
             .find(|&word| word > at)
             .unwrap_or(end)
     }
+
     /// The word around `at`, for a double click. Between a word and a space or punctuation it is
     /// the word, because a click on the right half of its last letter lands there.
     pub fn word_at(&self, at: usize) -> Range<usize> {
@@ -299,6 +316,7 @@ impl Document {
                 start + segment.chars.start..start + segment.chars.end
             })
     }
+
     /// The chars of a line, without its newline.
     pub fn line_range(&self, line: usize) -> Range<usize> {
         let start = self.text.line_to_char(line);
@@ -308,6 +326,7 @@ impl Document {
             start..self.text.line_to_char(line + 1) - 1
         }
     }
+
     pub fn word_count(&self) -> usize {
         self.text
             .lines()
@@ -328,6 +347,7 @@ impl Document {
             _ => false,
         }
     }
+
     fn push_step(&mut self, (text, before): (Rope, Selection)) {
         self.undo.push(Step {
             text,
@@ -336,11 +356,13 @@ impl Document {
         });
         self.redo.clear();
     }
+
     fn swap_text(&mut self, other: &mut Rope) -> Change {
         std::mem::swap(&mut self.text, other);
         self.run = Run::Ended;
         difference(other, &self.text)
     }
+
     /// The first char of the line that holds `at`, and the line's text without its newline.
     fn line_around(&self, at: usize) -> (usize, Cow<'_, str>) {
         let range = self.line_range(self.text.char_to_line(at));
@@ -479,14 +501,17 @@ mod tests {
             document.replace(range, &c.to_string(), EditKind::Typing);
         }
     }
+
     fn backspace(document: &mut Document) {
         let at = document.selection().head;
         let start = document.prev_grapheme(at);
         document.replace(start..at, "", EditKind::Deleting);
     }
+
     fn caret_at(document: &mut Document, at: usize) {
         document.set_selection(Selection::caret(at));
     }
+
     fn undone(document: &mut Document) -> Vec<String> {
         std::iter::from_fn(|| document.undo().map(|_| document.text().to_string())).collect()
     }

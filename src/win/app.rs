@@ -281,18 +281,23 @@ impl App {
     pub fn text(&self) -> &Rope {
         self.doc.text()
     }
+
     pub fn selection(&self) -> Selection {
         self.doc.selection()
     }
+
     pub fn view(&self) -> &View {
         &self.view
     }
+
     pub fn composing(&self) -> Option<Range<usize>> {
         self.composing.clone()
     }
+
     pub fn notice(&self) -> Option<String> {
         self.save_error.clone().or_else(|| self.note.notice.clone())
     }
+
     pub fn offers_folder(&self) -> bool {
         // A daily note starts with its title, and does not offer this.
         !self.note.exists
@@ -301,13 +306,16 @@ impl App {
             && self.text().len_chars() == 0
             && self.notice().is_none()
     }
+
     /// The folder to mention while no note exists yet.
     pub fn new_note_folder(&self) -> Option<&str> {
         (!self.note.exists && !self.is_quick).then_some(&self.note.folder.name)
     }
+
     pub fn folder(&self) -> &Folder {
         &self.note.folder
     }
+
     pub fn word_count(&mut self) -> usize {
         *self.words.get_or_insert_with(|| self.doc.word_count())
     }
@@ -318,22 +326,27 @@ impl App {
             upstream: self.upstream,
         }
     }
+
     pub fn caret_rect(&mut self) -> Option<Rect> {
         let caret = self.caret();
         self.view.caret_rect(&self.doc, caret)
     }
+
     pub fn range_rects(&mut self, range: &Range<usize>) -> Vec<Rect> {
         self.view.range_rects(&self.doc, range)
     }
+
     pub fn draw_text(&mut self, mut draw: impl FnMut(Vector2, &Paragraph, &Titles)) {
         let titles = Titles::new(self.library.as_ref(), &self.note.path, self.doc.text());
         self.view.draw_text(&self.doc, |origin, paragraph| {
             draw(origin, paragraph, &titles);
         });
     }
+
     pub fn hit(&mut self, point: Vector2) -> Hit {
         self.view.hit(&self.doc, point)
     }
+
     pub fn client_area(&self) -> Rect {
         let size = self.view.size();
         Rect::from_xywh(0.0, 0.0, size.x, size.y)

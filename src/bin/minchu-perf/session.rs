@@ -48,20 +48,25 @@ impl Scratch {
     pub fn new() -> Self {
         Self::with_notes(0)
     }
+
     pub fn with_notes(others: usize) -> Self {
         let name = format!("minchu-perf-{}-{others}", std::process::id());
         let dir = std::env::temp_dir().join(name);
         Self { dir, others }
     }
+
     pub fn state(&self) -> PathBuf {
         self.dir.join("state")
     }
+
     pub fn notes(&self) -> PathBuf {
         self.dir.join("notes")
     }
+
     fn note(&self) -> PathBuf {
         self.notes().join("Note.md")
     }
+
     pub fn reset(&self) -> Result<()> {
         if self.dir.exists() {
             fs::remove_dir_all(&self.dir)?;

@@ -175,12 +175,15 @@ impl View {
     pub fn fonts(&self) -> &Fonts {
         &self.fonts
     }
+
     pub fn size(&self) -> Vector2 {
         self.size
     }
+
     pub fn scale(&self) -> f32 {
         self.scale
     }
+
     /// Rounds to a whole number of physical pixels.
     pub fn snap(&self, dips: f32) -> f32 {
         (dips * self.scale).round() / self.scale
@@ -189,6 +192,7 @@ impl View {
     fn narrow(&self) -> bool {
         self.size.x < 700.0
     }
+
     fn top(&self) -> f32 {
         if self.is_quick {
             36.0
@@ -198,6 +202,7 @@ impl View {
             104.0
         }
     }
+
     fn column(&self) -> f32 {
         if self.narrow() {
             (self.size.x - 2.0 * 32.0).max(1.0)
@@ -205,9 +210,11 @@ impl View {
             620.0
         }
     }
+
     fn left(&self) -> f32 {
         self.snap((self.size.x - self.column()) / 2.0)
     }
+
     /// What heading marks may use left of the column. In a narrow window they stay in it.
     fn margin(&self) -> f32 {
         if self.narrow() {
@@ -216,6 +223,7 @@ impl View {
             self.left().min(WIDEST_MARGIN)
         }
     }
+
     pub fn text_area(&self) -> Rect {
         Rect::from_xywh(self.left(), self.top(), self.column(), self.size.y)
     }
