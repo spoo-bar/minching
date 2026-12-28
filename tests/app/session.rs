@@ -101,6 +101,11 @@ pub fn command(folders: &Folders) -> Command {
     command
 }
 
+/// The window in a trace line.
+pub fn handle(line: &str) -> HWND {
+    HWND(line.parse::<usize>().unwrap() as *mut c_void)
+}
+
 pub struct Session {
     app: Child,
     lines: Receiver<String>,
@@ -161,18 +166,24 @@ impl Session {
             quick: HWND::default(),
             state: folders.state(),
         };
-        let handle = |line: String| HWND(line.parse::<usize>().unwrap() as *mut c_void);
         if !in_tray {
-            session.window = handle(session.expect_line("window "));
+            session.window = handle(&session.expect_line("window "));
             session.expect_line("frame ");
         }
         session.expect_line("ready");
-        session.window = handle(session.latest("window "));
-        session.quick = handle(session.latest("quick "));
+        session.window = handle(&session.latest("window "));
+        session.quick = handle(&session.latest("quick "));
         if !in_tray {
             session.bring_to_front();
         }
         session
+    }
+
+    /// Opens a file as a double click does while Minching runs, and waits until it is there.
+    pub fn open(&self, folders: &Folders, path: &Path) {
+        let mut second = command(folders).arg(path).spawn().unwrap();
+        assert!(second.wait().unwrap().success());
+        self.wait_until_idle();
     }
 
     /// Waits for a trace line that starts with `prefix`, and returns the rest of it.

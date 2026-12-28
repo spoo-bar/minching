@@ -17,14 +17,14 @@ use super::tsf::TextInput;
 use super::view::{Fonts, LINE_HEIGHT};
 use crate::autosave::FileEvent;
 use crate::document::EditKind;
-use crate::settings::{QuickNoteKeys, Settings};
+use crate::settings::{Placement, QuickNoteKeys, Settings};
 use crate::shortcut::Shortcut;
 use crate::store::{self, OpenNote};
 use crate::theme::{Mode, Palette};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::VecDeque;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::SystemTime;
@@ -89,9 +89,9 @@ pub enum Command {
     FinishStart,
     /// Opens the quick note, or brings it to the front.
     QuickNote,
-    /// Shows the window with what was the quick note, if that has a file.
+    /// Shows a window with what was the quick note, if that has a file.
     TakeOver(Option<PathBuf>),
-    /// Opens the quick note in the big window.
+    /// Opens the quick note in a big window.
     OpenFullSize,
     TrayMenu,
     /// Opens the menu of the text at a point of the client area, or at the caret.
@@ -105,9 +105,64 @@ pub enum Command {
     },
 }
 
-/// What both windows use.
+/// What a window is for, and the note it starts with.
+pub enum Opens {
+    /// The main window, with the note that was asked for or the last one.
+    Main,
+    QuickNote,
+    /// One more window.
+    Note(NewWindow),
+}
+
+pub struct NewWindow {
+    pub note: OpenNote,
+    /// It is there to be read, not to go on writing at its end.
+    pub at_top: bool,
+}
+
+/// The main window and those beside it, in the order they were opened, without the quick note.
+#[derive(Default)]
+pub struct Windows {
+    shells: RefCell<Vec<Weak<Shell>>>,
+    /// Windows that the main loop has still to open.
+    wanted: RefCell<VecDeque<NewWindow>>,
+}
+
+impl Windows {
+    pub fn add(&self, shell: &Rc<Shell>) {
+        let mut shells = self.shells.borrow_mut();
+        shells.retain(|shell| shell.strong_count() > 0);
+        shells.push(Rc::downgrade(shell));
+    }
+
+    pub fn take_wanted(&self) -> Option<NewWindow> {
+        self.wanted.borrow_mut().pop_front()
+    }
+
+    fn all(&self) -> Vec<Rc<Shell>> {
+        let shells = self.shells.borrow();
+        shells.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    /// The window on the screen that shows the note at `path`. Two windows with the same note
+    /// would save over each other.
+    fn showing(&self, path: &Path) -> Option<Rc<Shell>> {
+        let mut shells = self.all().into_iter();
+        shells.find(|shell| shell.is_visible() && shell.with(|app| app.is_open(path)) == Some(true))
+    }
+
+    /// Where to put one more window: a step away from the newest one.
+    fn next_placement(&self) -> Option<Placement> {
+        let shells = self.all();
+        let newest = shells.iter().rev().find(|shell| shell.is_visible())?;
+        frame::placement_beside(newest.hwnd)
+    }
+}
+
+/// What all windows use.
 #[derive(Clone)]
 pub struct Shared {
+    pub windows: Rc<Windows>,
     pub places: Rc<RefCell<Places>>,
     pub graphics: Rc<Graphics>,
     pub messages: Messages,
@@ -220,11 +275,15 @@ struct Click {
     count: u32,
 }
 
-/// A window with a note in it: the main one, or the small one for a quick note. Only the main one
-/// looks after the tray and the settings.
+/// A window with a note in it: the main one, one beside it, or the small one for a quick note.
+/// Only the main one looks after the tray and the settings.
 pub struct Shell {
     hwnd: HWND,
+    is_main: bool,
     is_quick: bool,
+    windows: Rc<Windows>,
+    /// The main loop must destroy the window.
+    is_closed: Cell<bool>,
     /// The main window's quick note, and the other way round.
     other: RefCell<Weak<Shell>>,
     tray: RefCell<Option<Tray>>,
@@ -260,8 +319,9 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(hwnd: HWND, is_quick: bool, fonts: Fonts, shared: Shared) -> Result<Self> {
+    pub fn new(hwnd: HWND, opens: Opens, fonts: Fonts, shared: Shared) -> Result<Self> {
         let Shared {
+            windows,
             places,
             graphics,
             messages,
@@ -272,8 +332,13 @@ impl Shell {
         let (mode, accent) = system::appearance(&colors)?;
         let palette = Palette::new(mode, &accent);
         let reduced_motion = !colors.AnimationsEnabled().unwrap_or(true);
+        let is_main = matches!(opens, Opens::Main);
+        let is_quick = matches!(opens, Opens::QuickNote);
         let mut opened_file = None;
-        let (note, folder) = if is_quick {
+        let (note, folder) = if let Opens::Note(NewWindow { note, at_top }) = opens {
+            opened_file = at_top.then_some(Ok(()));
+            (note, places.borrow().folder())
+        } else if is_quick {
             let places = places.borrow();
             (store::quick_note(&places.notes_dir()), places.folder())
         } else {
@@ -307,14 +372,18 @@ impl Shell {
         }
         let shell = Self {
             hwnd,
+            is_main,
             is_quick,
+            windows,
+            is_closed: Cell::new(false),
             other: RefCell::default(),
             tray: RefCell::default(),
             jump,
             was_shown: Cell::new(false),
             starts_at_top: Cell::new(matches!(opened_file, Some(Ok(())))),
             is_ready: Cell::new(false),
-            has_background: Cell::new(false),
+            // The other windows open after that has started.
+            has_background: Cell::new(!is_main),
             returns_to: Cell::new(HWND::default()),
             app: RefCell::new(app),
             painter: RefCell::default(),
@@ -339,6 +408,8 @@ impl Shell {
                 trace.line(format_args!("quick {}", hwnd.0 as usize));
             } else {
                 trace.line(format_args!("window {}", hwnd.0 as usize));
+            }
+            if is_main {
                 trace.colors(mode, palette.accent);
             }
         }
@@ -347,6 +418,12 @@ impl Shell {
 
     pub fn hwnd(&self) -> HWND {
         self.hwnd
+    }
+    pub fn is_closed(&self) -> bool {
+        self.is_closed.get()
+    }
+    fn is_visible(&self) -> bool {
+        unsafe { IsWindowVisible(self.hwnd) }.as_bool()
     }
     pub fn text_input(&self) -> Option<&TextInput> {
         self.text_input.get()
@@ -454,26 +531,15 @@ impl Shell {
                     quick.show_quick_note();
                 }
             }
-            Command::TakeOver(path) => {
-                self.come_forward();
-                self.follow(path.map(Choice::TakeOver));
-            }
+            Command::TakeOver(Some(path)) => self.open_beside(Choice::TakeOver(path)),
+            Command::TakeOver(None) => self.come_forward(),
             Command::TrayMenu => self.ask_tray(),
             Command::TextMenu(at) => self.ask_text(at),
             Command::Serve(Request::QuickNote) => self.queue(Command::QuickNote),
-            Command::Serve(Request::Today) => {
-                self.come_forward();
-                self.follow(Some(Choice::Today));
-            }
+            Command::Serve(Request::Today) => self.open_beside(Choice::Today),
             Command::Serve(Request::File(path)) => {
-                self.come_forward();
                 let path = store::resolve(&self.places.borrow().notes_dir(), &path);
-                let is_open = self.with(|app| app.is_open(&path)) == Some(true);
-                self.follow(Some(if is_open {
-                    Choice::Stay
-                } else {
-                    Choice::Open(path)
-                }));
+                self.open_beside(Choice::Open(path));
             }
             Command::Quit { ask } => self.quit(ask),
             Command::Back => {
@@ -524,25 +590,77 @@ impl Shell {
         }
     }
 
+    /// Shows a note that was asked for outside this window. While this window is on the screen it
+    /// keeps its own note, and the other one gets a new window.
+    fn open_beside(&self, choice: Choice) {
+        let dir = self.places.borrow().notes_dir();
+        let today = system::local_date(SystemTime::now());
+        let path = match &choice {
+            Choice::Open(path) | Choice::TakeOver(path) => path.clone(),
+            _ => dir.join(format!("{}.md", today.file_stem())),
+        };
+        if let Some(shell) = self.windows.showing(&path) {
+            shell.come_forward();
+            shell.with(App::close_search);
+            return;
+        }
+        if !self.is_visible() {
+            self.come_forward();
+            let is_open = self.with(|app| app.is_open(&path)) == Some(true);
+            return self.follow(Some(if is_open { Choice::Stay } else { choice }));
+        }
+        let at_top = matches!(choice, Choice::Open(_));
+        let opened = match choice {
+            Choice::Today => store::open_day(&dir, today, &system::day_title(today)),
+            _ => store::open_path(&path),
+        };
+        match opened {
+            Ok(note) => {
+                let mut wanted = self.windows.wanted.borrow_mut();
+                wanted.push_back(NewWindow { note, at_top });
+            }
+            Err(error) => self.report_not_opened(&error.to_string()),
+        }
+    }
+
+    /// Says in this window why another one did not open.
+    pub fn report_not_opened(&self, reason: &str) {
+        self.come_forward();
+        self.with(|app| app.set_notice(format!("Not opened: {reason}")));
+    }
+
+    /// Shows the window of this note instead, if it is not this one. `false` without one.
+    fn switch_to(&self, path: &Path) -> bool {
+        let shell = self.windows.showing(path);
+        let Some(shell) = shell.filter(|shell| shell.hwnd != self.hwnd) else {
+            return false;
+        };
+        self.with(App::close_search);
+        shell.come_forward();
+        true
+    }
+
     fn follow(&self, choice: Option<Choice>) {
         let Some(choice) = choice else { return };
         self.end_composition();
         let dir = self.places.borrow().notes_dir();
         let today = system::local_date(SystemTime::now());
         let today_path = dir.join(format!("{}.md", today.file_stem()));
-        match choice {
+        match &choice {
             Choice::Stay => {
                 self.with(App::close_search);
                 return;
             }
             Choice::Tag(tag) => {
-                self.with(|app| app.search_tag(&tag));
+                self.with(|app| app.search_tag(tag));
                 return;
             }
             Choice::Today if self.with(|app| app.is_open(&today_path)) == Some(true) => {
                 self.with(App::close_search);
                 return;
             }
+            Choice::Today if self.switch_to(&today_path) => return,
+            Choice::Open(path) if self.switch_to(path) => return,
             _ => {}
         }
         // The note stays open if it cannot be saved, and the footer then says why.
@@ -564,8 +682,18 @@ impl Shell {
                     self.with(|app| app.set_notice(format!("Not deleted: {}", error.message())));
                     return;
                 }
+                if !self.is_main {
+                    return self.close();
+                }
                 deleted = Some(path);
-                (store::open_last_note(&dir, None), false)
+                let last = store::open_last_note(&dir, None).map(|note| {
+                    // Another window has that one, so this one gets an empty note.
+                    match self.windows.showing(&note.path) {
+                        Some(_) => store::quick_note(&dir),
+                        None => note,
+                    }
+                });
+                (last, false)
             }
             Choice::Create(title) => (store::create(&dir, &title), true),
             Choice::Open(path) => (store::open_path(&path), false),
@@ -581,14 +709,18 @@ impl Shell {
                 let Some(note) = previous.find_map(|path| store::open_path(&path).ok()) else {
                     return;
                 };
+                if self.switch_to(&note.path) {
+                    return;
+                }
                 (Ok(note), false)
             }
             Choice::CreateTagged(tag) => (store::create_tagged(&dir, &tag), true),
             Choice::Stay | Choice::Tag(_) => return,
         };
+        // Another window may have chosen another folder.
+        let folder = self.places.borrow().folder();
         self.with(|app| match opened {
             Ok(note) => {
-                let folder = app.folder().clone();
                 let selection = app.open_note(&note, folder);
                 if is_back {
                     app.go_back_to(selection.unwrap_or_default());
@@ -625,7 +757,7 @@ impl Shell {
 
     /// The next launch opens the same note.
     fn remember_note(&self) {
-        if self.is_quick {
+        if !self.is_main {
             return;
         }
         let (Some(Some(name)), Ok(mut places)) = (
@@ -860,8 +992,8 @@ impl Shell {
         }
     }
 
-    /// Shows the main window, wherever it is.
-    fn come_forward(&self) {
+    /// Shows the window, wherever it is.
+    pub fn come_forward(&self) {
         if !self.was_shown.get() {
             // Minching started without a window, maybe long ago.
             let opened = self.places.borrow().open_note();
@@ -869,7 +1001,7 @@ impl Shell {
                 self.with(|app| app.open_note(&note, folder));
             }
             let _ = self.show();
-        } else if !unsafe { IsWindowVisible(self.hwnd) }.as_bool() {
+        } else if !self.is_visible() {
             self.appear();
         }
         unsafe {
@@ -915,7 +1047,7 @@ impl Shell {
     }
 
     fn show_quick_note(&self) {
-        if unsafe { IsWindowVisible(self.hwnd) }.as_bool() {
+        if self.is_visible() {
             let _ = unsafe { SetForegroundWindow(self.hwnd) };
             return;
         }
@@ -975,19 +1107,22 @@ impl Shell {
             return false;
         }
         self.take_file_events();
-        if !self.is_quick && self.was_shown.get() {
+        if self.is_main && self.was_shown.get() {
             self.save_placement();
         }
         true
     }
 
-    /// Closes the window. Minching goes on running in the tray.
+    /// Closes the window. After the main one, Minching goes on running in the tray.
     fn close(&self) {
         if self.is_quick {
             return self.finish_quick_note(false);
         }
         if !self.save_all(true) {
             return;
+        }
+        if !self.is_main {
+            return self.is_closed.set(true);
         }
         if self.tray.borrow().is_none() {
             // Without an icon there would be no way to quit.
@@ -1019,8 +1154,9 @@ impl Shell {
     }
 
     fn quit(&self, ask: bool) {
-        let quick_is_saved = self.other().is_none_or(|quick| quick.save_all(ask));
-        if quick_is_saved && self.save_all(ask) {
+        let windows = self.windows.all().into_iter().chain(self.other());
+        let mut others = windows.filter(|shell| shell.hwnd != self.hwnd);
+        if others.all(|shell| shell.save_all(ask)) && self.save_all(ask) {
             let _ = unsafe { DestroyWindow(self.hwnd) };
         }
     }
@@ -1050,15 +1186,19 @@ impl Shell {
         self.mode.set(mode);
         self.apply_mode();
         self.with(|app| app.redraw());
-        if let Some(trace) = self.trace.as_ref().filter(|_| !self.is_quick) {
+        if let Some(trace) = self.trace.as_ref().filter(|_| self.is_main) {
             trace.colors(mode, palette.accent);
         }
     }
 
-    /// Shows the main window for the first time, with its first frame already drawn.
+    /// Shows the window for the first time, with its first frame already drawn.
     pub fn show(&self) -> Result<()> {
         self.was_shown.set(true);
-        let placement = self.places.borrow().settings.placement;
+        let placement = if self.is_main {
+            self.places.borrow().settings.placement
+        } else {
+            self.windows.next_placement()
+        };
         // A cloaked window is shown as far as focus and size go, but not on the screen. That
         // avoids a flash of an empty window.
         self.cloak(true);
@@ -1275,7 +1415,9 @@ impl Shell {
                 if let (Some(count), Some(trace)) = (count, &self.trace) {
                     trace.line(format_args!("library {count}"));
                 }
-                if let Some(notes) = self.with(|app| app.recent_notes()).flatten() {
+                if self.is_main
+                    && let Some(notes) = self.with(|app| app.recent_notes()).flatten()
+                {
                     self.jump.show(notes);
                 }
             }
@@ -1312,7 +1454,7 @@ impl Shell {
                 NIN_SELECT | NIN_KEYSELECT => self.queue(Command::ComeForward),
                 _ => {}
             },
-            _ if message == self.messages.taskbar && !self.is_quick => {
+            _ if message == self.messages.taskbar && self.is_main => {
                 let added = self.tray.borrow().as_ref().map(Tray::add);
                 if added.is_none() && self.is_ready.get() {
                     self.tray.replace(Tray::new(self.hwnd));
@@ -1328,7 +1470,7 @@ impl Shell {
             WM_ENDSESSION if wparam.0 != 0 => {
                 self.with(|app| app.flush());
                 self.take_file_events();
-                if !self.is_quick {
+                if self.is_main {
                     // An installer ends Minching like this to replace its exe.
                     self.queue(Command::Quit { ask: false });
                 }
@@ -1341,14 +1483,14 @@ impl Shell {
                     *painter = None;
                 }
                 self.tray.replace(None);
-                if !self.is_quick {
+                if self.is_main {
                     unsafe { PostQuitMessage(0) };
                 }
             }
-            _ if message == self.messages.activate && !self.is_quick => {
+            _ if message == self.messages.activate && self.is_main => {
                 self.queue(Command::ComeForward);
             }
-            _ if message == self.messages.quit && !self.is_quick => {
+            _ if message == self.messages.quit && self.is_main => {
                 self.queue(Command::Quit { ask: true });
             }
             _ => return None,

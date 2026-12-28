@@ -15,7 +15,7 @@ mod watch;
 
 use app::Action;
 use jump::JumpList;
-use shell::{Command, Graphics, Messages, Places, Shared, Shell};
+use shell::{Command, Graphics, Messages, NewWindow, Opens, Places, Shared, Shell};
 use std::cell::{OnceCell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
@@ -77,6 +77,8 @@ pub fn run() {
 pub struct Minching {
     // The windows are dropped first, because each shell cleans up while its window is destroyed.
     quick: OnceCell<(Window, Rc<Shell>)>,
+    /// The windows beside the main one.
+    more: RefCell<Vec<(Window, Rc<Shell>)>>,
     _window: Window,
     shell: Rc<Shell>,
     fonts: view::Fonts,
@@ -101,7 +103,9 @@ impl Minching {
         }
         let wants_quick_note = options.request == Some(Request::QuickNote);
         let is_hidden = wants_quick_note || options.tray && options.request.is_none();
-        let Some(instance) = SingleInstance::claim(&state_dir, !is_hidden) else {
+        // A request says itself what comes to the front.
+        let comes_forward = !is_hidden && options.request.is_none();
+        let Some(instance) = SingleInstance::claim(&state_dir, comes_forward) else {
             if let Some(mut request) = options.request {
                 if let Request::File(file) = &mut request {
                     // The other process may be in a different folder.
@@ -140,6 +144,7 @@ impl Minching {
             request: options.request,
         };
         let shared = Shared {
+            windows: Rc::default(),
             places: Rc::new(RefCell::new(places)),
             graphics,
             messages: Messages {
@@ -154,8 +159,14 @@ impl Minching {
         let (window, connect) = open_window("Minching")?;
         let fonts = fonts.join().unwrap_or(Err(E_FAIL.into()))?;
         let hwnd = HWND(window.hwnd());
-        let shell = Rc::new(Shell::new(hwnd, false, fonts.clone(), shared.clone())?);
+        let shell = Rc::new(Shell::new(
+            hwnd,
+            Opens::Main,
+            fonts.clone(),
+            shared.clone(),
+        )?);
         connect(&shell);
+        shared.windows.add(&shell);
         // Not before, because a file that arrives without a shell would be lost.
         instance.mark(hwnd);
         if !is_hidden {
@@ -163,6 +174,7 @@ impl Minching {
         }
         let minching = Self {
             quick: OnceCell::new(),
+            more: RefCell::default(),
             _window: window,
             shell,
             fonts,
@@ -189,11 +201,50 @@ impl Minching {
     fn open_quick_note(&self) -> Result<(Window, Rc<Shell>)> {
         let (window, connect) = open_window("Quick note")?;
         let hwnd = HWND(window.hwnd());
-        let shell = Shell::new(hwnd, true, self.fonts.clone(), self.shared.clone())?;
+        let shell = Shell::new(
+            hwnd,
+            Opens::QuickNote,
+            self.fonts.clone(),
+            self.shared.clone(),
+        )?;
         let shell = Rc::new(shell);
         connect(&shell);
         frame::prepare(hwnd)?;
         Ok((window, shell))
+    }
+
+    fn open_note(&self, new: NewWindow) -> Result<()> {
+        let (window, connect) = open_window("Minching")?;
+        let hwnd = HWND(window.hwnd());
+        let shell = Shell::new(
+            hwnd,
+            Opens::Note(new),
+            self.fonts.clone(),
+            self.shared.clone(),
+        )?;
+        let shell = Rc::new(shell);
+        connect(&shell);
+        shell.show()?;
+        shell.come_forward();
+        self.shared.windows.add(&shell);
+        self.more.borrow_mut().push((window, shell));
+        Ok(())
+    }
+
+    /// Destroys the windows that were closed, and opens those that were asked for.
+    fn update_windows(&self) {
+        let closed: Vec<_> = {
+            let mut more = self.more.borrow_mut();
+            more.extract_if(.., |(_, shell)| shell.is_closed())
+                .collect()
+        };
+        // Windows sends messages to the other windows meanwhile, so nothing is borrowed.
+        drop(closed);
+        while let Some(new) = self.shared.windows.take_wanted() {
+            if let Err(error) = self.open_note(new) {
+                self.shell.report_not_opened(&error.message());
+            }
+        }
     }
 
     pub fn run(&self) {
@@ -205,10 +256,14 @@ impl Minching {
 
     pub fn dispatch(&self, message: &MSG) {
         let was_ready = self.shell.is_ready();
-        match self.quick.get() {
-            Some((_, quick)) if quick.hwnd() == message.hwnd => quick.dispatch(message),
-            _ => self.shell.dispatch(message),
-        }
+        let shell = {
+            let more = self.more.borrow();
+            let mut others = self.quick.get().into_iter().chain(more.iter());
+            let shell = others.find(|(_, shell)| shell.hwnd() == message.hwnd);
+            Rc::clone(shell.map_or(&self.shell, |(_, shell)| shell))
+        };
+        shell.dispatch(message);
+        self.update_windows();
         if self.quick.get().is_none() && !was_ready && self.shell.is_ready() {
             self.start_background();
         }

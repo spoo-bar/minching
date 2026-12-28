@@ -10,6 +10,8 @@ Right-click the taskbar icon for today's note, a quick note and the five notes t
 
 Minching can open any `.md` file. In File Explorer, right-click one, choose **Open with**, **Choose another app**, then Minching and **Always**, and a double click opens it from then on. A file outside the notes folder is saved where it is, and keeps its name.
 
+While Minching is open, a file that you open from File Explorer or the taskbar icon gets a new window. If the note is open already, its window comes to the front. Notes that you open from inside a window, for example with Ctrl+K, replace the one in it. Closing a new window closes only that note.
+
 You can edit the note in another program while Minching has it open. Minching shows the change at once. If both changed the note at the same time, Minching keeps your text in the note and puts the other version beside it, for example in `Shopping (other version).md`.
 
 ## Build and test
