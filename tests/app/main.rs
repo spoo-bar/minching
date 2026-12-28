@@ -1246,3 +1246,51 @@ fn check_colors(session: &Session, shot: &Shot, may_be_accent: impl Fn(f32, f32)
         .find(|pixel| pixel.2 != caret && saturation(pixel.2) > 24);
     assert_eq!(colorful, None, "something besides the caret has a colour");
 }
+
+/// Temporary: stages the pictures for the website.
+#[test]
+fn website_pictures() {
+    let folders = folder_with(&[
+        (
+            "Sourdough.md",
+            "# Sourdough\nFeed the starter the night before. #baking\n\n- [x] 100 g starter\n- [x] 350 g water\n- [ ] 500 g flour\n- [ ] 10 g salt\n\nFold **four times**, then rest overnight.\nFlour is on the [[Shopping]] list.",
+        ),
+        (
+            "Shopping.md",
+            "# Shopping\n- [ ] Bread flour\n- [x] Olive oil\n- [ ] Coffee beans",
+        ),
+        (
+            "Focaccia.md",
+            "# Focaccia\nUse leftover sourdough starter. #baking",
+        ),
+        (
+            "Lisbon.md",
+            "# Lisbon\nFind the sourdough bakery near the river. #travel",
+        ),
+        ("Garden.md", "# Garden\nPlant the tomatoes in May. #home"),
+        (
+            "Books.md",
+            "# Books\nThe Summer Book, Tove Jansson. #reading",
+        ),
+    ]);
+    let session = Session::launch_with(&folders, folders.notes().join("Sourdough.md"));
+    session.expect_line("library 6");
+    let mut rect = session.rect();
+    rect.right = rect.left + (720.0 * session.scale()) as i32;
+    rect.bottom = rect.top + (500.0 * session.scale()) as i32;
+    session.place(rect);
+    let theme = UserTheme::remember();
+    for (light, name) in [(false, "dark"), (true, "light")] {
+        if session.latest("mode ") != if light { "light" } else { "dark" } {
+            theme.switch(light);
+            session.expect_line("mode ");
+        }
+        Shot::take(&session, &format!("web-note-{name}"));
+        open_search(&session, "sourdough");
+        Shot::take(&session, &format!("web-search-{name}"));
+        session.press(&[VK_ESCAPE]);
+        open_search(&session, "#");
+        Shot::take(&session, &format!("web-hashtags-{name}"));
+        session.press(&[VK_ESCAPE]);
+    }
+}
