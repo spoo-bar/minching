@@ -27,3 +27,13 @@ jobs:
         with:
           name: verify-minchu
           path: target/verify-minchu/evidence
+      - name: Pictures, for sessions whose network blocks the artifact
+        if: always()
+        shell: bash
+        run: |
+          cd target/verify-minchu/evidence
+          for picture in */*.png; do
+            echo "PICTURE $picture"
+            base64 -w 4000 "$picture"
+          done
+          echo "PICTURES END"
