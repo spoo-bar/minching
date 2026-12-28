@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Minchu: Markdown notes for Windows 11</title>
+<meta name="description" content="A notes app for Windows 11 that opens fast and shows only your text.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="images/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header>
+    <img src="images/icon.svg" alt="" width="72" height="72">
+    <h1>Minchu</h1>
+    <p>A notes app for Windows 11 that opens fast and shows only your text. Notes are plain Markdown files, saved as you type.</p>
+  </header>
+
+  <picture>
+    <source srcset="images/note-dark.png" media="(prefers-color-scheme: dark)">
+    <img class="window" src="images/note-light.png" width="702" height="490" alt="A recipe in Minchu, with a heading, ticked checkboxes, bold text and a link to another note">
+  </picture>
+
+  <section aria-labelledby="install">
+    <h2 id="install">Install</h2>
+    <div class="card">
+      <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" d="M3.5 7.5h17v10.25a2.75 2.75 0 0 1-2.75 2.75H6.25a2.75 2.75 0 0 1-2.75-2.75zM8 7.5V5.25C8 4.3 8.8 3.5 9.75 3.5h4.5c.95 0 1.75.8 1.75 1.75V7.5"/><path fill="currentColor" d="M8.5 10.5h3.2v3.2H8.5zm3.8 0h3.2v3.2h-3.2zm-3.8 3.8h3.2v3.2H8.5zm3.8 0h3.2v3.2h-3.2z"/></svg>
+      <span class="name">Microsoft Store</span>
+      <a class="button accent" href="https://apps.microsoft.com/search?query=Minchu">Get</a>
+    </div>
+    <div class="card">
+      <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.75"/><path d="m7 9 3 3-3 3m5.5 0H17"/></g></svg>
+      <span class="name">winget</span>
+      <code>winget install spoo-bar.Minchu</code>
+      <button class="button" type="button" aria-label="Copy the winget command">Copy</button>
+    </div>
+    <div class="card">
+      <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 8.5 4.5v9L12 21l-8.5-4.5v-9zM3.5 7.5 12 12l8.5-4.5M12 12v9M7.75 5.25l8.5 4.5"/></g></svg>
+      <span class="name">Chocolatey</span>
+      <code>choco install minchu</code>
+      <button class="button" type="button" aria-label="Copy the Chocolatey command">Copy</button>
+    </div>
+  </section>
+
+  <section class="shots" aria-label="Screenshots">
+    <figure>
+      <picture>
+        <source srcset="images/search-dark.png" media="(prefers-color-scheme: dark)">
+        <img class="window" src="images/search-light.png" width="702" height="490" loading="lazy" alt="Search results for the word sourdough">
+      </picture>
+      <figcaption><kbd>Ctrl</kbd> <kbd>K</kbd> finds a note by its title or text.</figcaption>
+    </figure>
+    <figure>
+      <picture>
+        <source srcset="images/hashtags-dark.png" media="(prefers-color-scheme: dark)">
+        <img class="window" src="images/hashtags-light.png" width="702" height="490" loading="lazy" alt="A list of the hashtags in the notes">
+      </picture>
+      <figcaption>Type <kbd>#</kbd> there to browse your hashtags.</figcaption>
+    </figure>
+    <figure>
+      <picture>
+        <source srcset="images/quick-dark.png" media="(prefers-color-scheme: dark)">
+        <img class="window small" src="images/quick-light.png" width="502" height="310" loading="lazy" alt="A small window with a quick note">
+      </picture>
+      <figcaption><kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>N</kbd> opens a small window for a quick note from any app.</figcaption>
+    </figure>
+  </section>
+</main>
+<script>
+for (const button of document.querySelectorAll("button")) {
+  button.addEventListener("click", async () => {
+    const code = button.previousElementSibling;
+    try {
+      await navigator.clipboard.writeText(code.textContent);
+      button.textContent = "Copied";
+      setTimeout(() => { button.textContent = "Copy"; }, 2000);
+    } catch {
+      getSelection().selectAllChildren(code);
+    }
+  });
+}
+</script>
+</body>
+</html>
