@@ -12,6 +12,7 @@ use crate::store::{self, OpenNote};
 use crate::theme::Palette;
 use ropey::Rope;
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -52,6 +53,49 @@ pub enum Choice {
     CreateTagged(String),
     /// The open note goes to the Recycle Bin.
     Delete,
+    /// The note that was open before.
+    Previous,
+}
+
+/// What a hashtag or link in a note leads to.
+pub enum Target {
+    /// A hashtag, and how many notes have it.
+    Tag(String, usize),
+    Note(String),
+    /// A link to a note that does not exist yet.
+    NoNote(String),
+}
+
+/// Answers whether a link leads to a note, while the text is drawn.
+pub struct Titles<'a> {
+    /// `None` until the notes have been read. Until then every note is taken to exist.
+    library: Option<&'a Library>,
+    path: &'a Path,
+    text: &'a Rope,
+    /// The open note's title, which can be newer than in the library.
+    open: OnceCell<String>,
+}
+
+impl<'a> Titles<'a> {
+    fn new(library: Option<&'a Library>, path: &'a Path, text: &'a Rope) -> Self {
+        Self {
+            library,
+            path,
+            text,
+            open: OnceCell::new(),
+        }
+    }
+
+    pub fn exist(&self, title: &str) -> bool {
+        let Some(library) = self.library else {
+            return true;
+        };
+        library.titled_elsewhere(title, self.path).is_some() || {
+            let lines = self.text.lines().map(Cow::<str>::from);
+            let open = self.open.get_or_init(|| store::title(self.path, lines));
+            markdown::same_title(open, title)
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +167,8 @@ pub struct App {
     doc: Document,
     /// The notes that were open before, so that undo works until the app closes.
     earlier: HashMap<PathBuf, Document>,
+    /// The notes to go back to, the last one first.
+    trail: Vec<PathBuf>,
     upstream: bool,
     goal_x: Option<f32>,
     view: View,
@@ -168,6 +214,7 @@ impl App {
             hwnd,
             doc: Document::new(&note.text),
             earlier: HashMap::new(),
+            trail: Vec::new(),
             upstream: false,
             goal_x: None,
             view: View::new(fonts),
@@ -241,8 +288,11 @@ impl App {
     pub fn range_rects(&mut self, range: &Range<usize>) -> Vec<Rect> {
         self.view.range_rects(&self.doc, range)
     }
-    pub fn draw_text(&mut self, draw: impl FnMut(Vector2, &Paragraph)) {
-        self.view.draw_text(&self.doc, draw);
+    pub fn draw_text(&mut self, mut draw: impl FnMut(Vector2, &Paragraph, &Titles)) {
+        let titles = Titles::new(self.library.as_ref(), &self.note.path, self.doc.text());
+        self.view.draw_text(&self.doc, |origin, paragraph| {
+            draw(origin, paragraph, &titles);
+        });
     }
     pub fn hit(&mut self, point: Vector2) -> Hit {
         self.view.hit(&self.doc, point)
@@ -743,7 +793,8 @@ impl App {
     }
 
     /// Shows another note instead. Its text comes from the file, so there is nothing to save.
-    pub fn open_note(&mut self, note: &OpenNote, folder: String) {
+    /// Returns what was selected in it when it was open before.
+    pub fn open_note(&mut self, note: &OpenNote, folder: String) -> Option<Selection> {
         let shown = self.text().clone();
         if let Some(search) = self.search.take() {
             self.unpark(search.parked);
@@ -757,9 +808,11 @@ impl App {
         self.edited_line = None;
         self.words = None;
         let before = self.doc.text().clone();
+        let mut selection = None;
         let doc = match self.earlier.remove(&note.path) {
             Some(mut doc) => {
                 doc.reload(&note.text);
+                selection = Some(doc.selection());
                 doc
             }
             None => Document::new(&note.text),
@@ -787,6 +840,17 @@ impl App {
         }
         self.update_pin();
         self.go_to_end();
+        selection
+    }
+
+    /// Selects this and scrolls to it, after going back to a note.
+    pub fn go_back_to(&mut self, selection: Selection) {
+        let head = Caret {
+            at: selection.head,
+            upstream: false,
+        };
+        self.select(selection.anchor, head);
+        self.show_caret();
     }
 
     /// Where the open note is, if it has a file.
@@ -797,6 +861,7 @@ impl App {
     /// Forgets a note that was deleted, after another one was opened.
     pub fn forget(&mut self, path: &Path) {
         self.earlier.remove(path);
+        self.trail.retain(|earlier| earlier != path);
         self.library = self.library.as_ref().map(|library| library.without(path));
     }
 
@@ -977,28 +1042,78 @@ impl App {
         }
     }
 
-    /// The hashtag at an offset of the note, without its `#`. Both of its ends count.
-    pub fn tag_at(&self, at: usize) -> Option<String> {
+    /// The hashtag or link at an offset of the note. Both of its ends count.
+    fn target_at(&self, at: usize) -> Option<Target> {
         let line = self.text().char_to_line(at);
         if self.search.is_some() || self.view.is_code(line) {
             return None;
         }
+        let library = self.library.as_ref()?;
         let chars = self.doc.line_range(line);
         let text = Cow::<str>::from(self.text().slice(chars.clone()));
         let at = self.text().char_to_byte(at) - self.text().char_to_byte(chars.start);
-        let mut tags = Line::parse(&text).tags.into_iter();
-        let tag = tags.find(|tag| (tag.start..=tag.end).contains(&at))?;
-        Some(markdown::tag_id(&text[tag.start + 1..tag.end]))
+        let parsed = Line::parse(&text);
+        let mut tags = parsed.tags.into_iter();
+        if let Some(tag) = tags.find(|tag| (tag.start..=tag.end).contains(&at)) {
+            let tag = markdown::tag_id(&text[tag.start + 1..tag.end]);
+            let notes = library.tagged(&tag);
+            let others = notes
+                .iter()
+                .filter(|found| found.note.path != self.note.path);
+            let count = others.count() + 1;
+            return Some(Target::Tag(tag, count));
+        }
+        let mut links = parsed.links.into_iter();
+        let link = links.find(|link| (link.start - 2..=link.end + 2).contains(&at))?;
+        let title = text[link].trim().to_owned();
+        Some(if self.titles().exist(&title) {
+            Target::Note(title)
+        } else {
+            Target::NoNote(title)
+        })
     }
 
-    /// The hashtag at the caret, and how many notes have it, this one included.
-    pub fn tag_at_caret(&self) -> Option<(String, usize)> {
-        let tag = self.tag_at(self.caret().at)?;
-        let notes = self.library.as_ref()?.tagged(&tag);
-        let others = notes
-            .iter()
-            .filter(|found| found.note.path != self.note.path);
-        Some((tag, others.count() + 1))
+    pub fn target_at_caret(&self) -> Option<Target> {
+        self.target_at(self.caret().at)
+    }
+
+    /// What Ctrl+Enter or a Ctrl+click at this offset leads to.
+    pub fn choose_at(&self, at: usize) -> Option<Choice> {
+        Some(match self.target_at(at)? {
+            Target::Tag(tag, _) => Choice::Tag(tag),
+            Target::NoNote(title) => Choice::Create(title),
+            Target::Note(title) => {
+                let library = self.library.as_ref()?;
+                match library.titled_elsewhere(&title, &self.note.path) {
+                    Some(note) => Choice::Open(note.path.clone()),
+                    None => Choice::Stay,
+                }
+            }
+        })
+    }
+
+    fn titles(&self) -> Titles<'_> {
+        Titles::new(self.library.as_ref(), &self.note.path, self.doc.text())
+    }
+
+    /// The title of the note that Alt+Left leads to.
+    pub fn previous_title(&self) -> Option<String> {
+        let path = self.trail.last()?;
+        let known = self.library.as_ref().and_then(|library| library.at(path));
+        Some(match known {
+            Some(note) => note.title.clone(),
+            None => path.file_stem()?.to_string_lossy().into(),
+        })
+    }
+
+    /// Lets Alt+Left lead to this note.
+    pub fn add_previous(&mut self, path: PathBuf) {
+        self.trail.push(path);
+    }
+
+    /// Takes the last note off the trail that Alt+Left follows.
+    pub fn take_previous(&mut self) -> Option<PathBuf> {
+        self.trail.pop()
     }
 
     /// Searches for a hashtag.
@@ -1043,6 +1158,13 @@ impl App {
     /// Checks whether another program changed the note.
     pub fn look(&self) {
         self.saver.look();
+    }
+
+    pub fn folder_changed(&self) {
+        self.look();
+        if let Some((librarian, _)) = &self.librarian {
+            librarian.refresh_soon();
+        }
     }
 
     /// Once the caret has left the line that was edited, the note's title can name the file.

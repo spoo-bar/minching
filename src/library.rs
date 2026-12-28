@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Debug)]
 pub struct Entry {
@@ -17,6 +17,7 @@ pub struct Entry {
     pub text: String,
     pub modified: SystemTime,
     size: u64,
+    title_id: String,
     folded_title: String,
     folded_text: String,
     /// The hashtags, each with its place in the text.
@@ -27,6 +28,7 @@ impl Entry {
     fn new(path: PathBuf, text: String, modified: SystemTime, size: u64) -> Self {
         let title = store::title(&path, text.lines());
         Self {
+            title_id: markdown::title_id(&title),
             folded_title: fold(&title),
             folded_text: fold(&text),
             tags: markdown::tags(&text)
@@ -152,8 +154,29 @@ impl Library {
     }
 
     pub fn titled(&self, title: &str) -> Option<&Arc<Entry>> {
+        let id = markdown::title_id(title);
+        self.notes.iter().find(|note| note.title_id == id)
+    }
+
+    /// A note with this title besides the one at `path`.
+    pub fn titled_elsewhere(&self, title: &str, path: &Path) -> Option<&Arc<Entry>> {
+        let id = markdown::title_id(title);
         let mut notes = self.notes.iter();
-        notes.find(|note| markdown::same_title(&note.title, title))
+        notes.find(|note| note.title_id == id && note.path != path)
+    }
+
+    pub fn at(&self, path: &Path) -> Option<&Arc<Entry>> {
+        self.notes.iter().find(|note| note.path == path)
+    }
+
+    /// Whether nothing was read again to get from one library to the other.
+    fn is_same(&self, other: &Self) -> bool {
+        self.notes.len() == other.notes.len()
+            && self
+                .notes
+                .iter()
+                .zip(&other.notes)
+                .all(|(a, b)| Arc::ptr_eq(a, b))
     }
 
     /// The notes with `query` in their title or text, ignoring capitals. Better matches come
@@ -228,30 +251,53 @@ fn fold(text: &str) -> String {
 
 /// Reads the library on a thread of its own.
 pub struct Librarian {
-    requests: Sender<()>,
+    requests: Sender<Request>,
 }
+
+enum Request {
+    Now,
+    Soon,
+}
+
+/// While someone types, the folder changes several times a second.
+const SOON: Duration = Duration::from_secs(1);
 
 impl Librarian {
     /// Reads all notes in `dir` now. `publish` runs on the reading thread.
     pub fn start(dir: PathBuf, publish: impl Fn(Library) + Send + 'static) -> Self {
         let (requests, inbox) = mpsc::channel();
         thread::spawn(move || {
-            let mut library = Library::default();
-            loop {
-                library = Library::read(&dir, &library);
-                publish(library.clone());
-                if inbox.recv().is_err() {
-                    return;
+            let mut library = Library::read(&dir, &Library::default());
+            publish(library.clone());
+            while let Ok(mut request) = inbox.recv() {
+                let due = Instant::now() + SOON;
+                while let Request::Soon = request {
+                    let left = due.saturating_duration_since(Instant::now());
+                    match inbox.recv_timeout(left) {
+                        Ok(next) => request = next,
+                        Err(RecvTimeoutError::Timeout) => break,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
                 }
-                while inbox.try_recv().is_ok() {}
+                let new = Library::read(&dir, &library);
+                let is_news = !new.is_same(&library);
+                library = new;
+                if is_news || matches!(request, Request::Now) {
+                    publish(library.clone());
+                }
             }
         });
         Self { requests }
     }
 
-    /// Looks for changed notes.
+    /// Looks for changed notes now, and publishes in any case.
     pub fn refresh(&self) {
-        let _ = self.requests.send(());
+        let _ = self.requests.send(Request::Now);
+    }
+
+    /// Looks for changed notes within a second, and publishes only if there are any.
+    pub fn refresh_soon(&self) {
+        let _ = self.requests.send(Request::Soon);
     }
 }
 
@@ -295,7 +341,6 @@ impl Date {
 mod tests {
     use super::*;
     use std::fs;
-    use std::time::Duration;
     use tempfile::{TempDir, tempdir};
 
     /// The first note is the newest.
@@ -421,6 +466,33 @@ mod tests {
         assert_eq!(titles(&library.find("")), ["Unsaved", "A", "B"]);
         let library = library.without(&dir.path().join("a.md"));
         assert_eq!(titles(&library.find("")), ["Unsaved", "B"]);
+    }
+
+    #[test]
+    fn a_title_is_found_besides_the_open_note() {
+        let dir = folder(&[("a.md", "# Tea"), ("b.md", "# tea"), ("c.md", "# C")]);
+        let library = read(&dir);
+        let path = |name| dir.path().join(name);
+        let other = library.titled_elsewhere("TEA", &path("a.md"));
+        assert_eq!(other.unwrap().path, path("b.md"));
+        assert!(library.titled_elsewhere("c", &path("c.md")).is_none());
+    }
+
+    #[test]
+    fn a_later_refresh_reports_only_news() {
+        let dir = folder(&[("a.md", "# A")]);
+        let (sender, libraries) = mpsc::channel();
+        let publish = move |library: Library| sender.send(library.len()).unwrap();
+        let librarian = Librarian::start(dir.path().into(), publish);
+        let patience = Duration::from_secs(10);
+        assert_eq!(libraries.recv_timeout(patience), Ok(1));
+        librarian.refresh_soon();
+        assert!(libraries.recv_timeout(SOON * 2).is_err());
+        fs::write(dir.path().join("b.md"), "").unwrap();
+        librarian.refresh_soon();
+        assert_eq!(libraries.recv_timeout(patience), Ok(2));
+        librarian.refresh();
+        assert_eq!(libraries.recv_timeout(patience), Ok(2));
     }
 
     #[test]

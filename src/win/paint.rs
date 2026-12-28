@@ -1,4 +1,4 @@
-use super::app::{App, Control, FOLDER_LINK};
+use super::app::{App, Control, FOLDER_LINK, Target, Titles};
 use super::frame::{self, BUTTONS};
 use super::paragraph::{Checkbox, Paragraph};
 use super::search::{ROW_LINE, ROW_PADDING, Row};
@@ -55,6 +55,7 @@ impl Painter {
         let canvas = Canvas {
             session: &session,
             brush: &self.brush,
+            scale: app.view().scale(),
         };
         session.clear(color(app.palette.page, 1.0));
         canvas.note(app)?;
@@ -73,6 +74,16 @@ fn color(Rgb(r, g, b): Rgb, opacity: f32) -> ColorF {
         a: opacity,
         ..ColorF::from_rgb8(r, g, b)
     }
+}
+
+/// A title that leaves room for the rest of the footer.
+fn shorten(title: &str) -> String {
+    const LONGEST: usize = 40;
+    if title.chars().count() <= LONGEST {
+        return title.into();
+    }
+    let start: String = title.chars().take(LONGEST - 1).collect();
+    format!("{}\u{2026}", start.trim_end())
 }
 
 fn notes(count: usize) -> String {
@@ -102,6 +113,7 @@ fn set_brush(
 struct Canvas<'a> {
     session: &'a DrawingSession<'a>,
     brush: &'a Brush,
+    scale: f32,
 }
 
 impl Canvas<'_> {
@@ -121,8 +133,8 @@ impl Canvas<'_> {
         }
         let dim = self.new_brush(palette.hint)?;
         let mut drawn = Ok(());
-        app.draw_text(|origin, paragraph| {
-            let result = self.paragraph(origin, paragraph, palette, &dim);
+        app.draw_text(|origin, paragraph, titles| {
+            let result = self.paragraph(origin, paragraph, titles, palette, &dim);
             if drawn.is_ok() {
                 drawn = result;
             }
@@ -167,6 +179,7 @@ impl Canvas<'_> {
         &self,
         origin: Vector2,
         paragraph: &Paragraph,
+        titles: &Titles,
         palette: Palette,
         dim: &ID2D1SolidColorBrush,
     ) -> Result<()> {
@@ -187,10 +200,22 @@ impl Canvas<'_> {
         let ink = self.paint(palette.text, 1.0);
         let body = at(paragraph.body_x);
         self.session.draw_text_layout(body, &paragraph.body, ink);
-        for line in paragraph.underlines() {
+        let snap = |dips: f32| (dips * self.scale).round() / self.scale;
+        let thin = snap(1.0).max(1.0 / self.scale);
+        for (line, link) in paragraph.underlines() {
+            const DOTS: f32 = 3.0;
+            let (left, y) = (snap(origin.x + line.left), snap(origin.y + line.top));
+            let line = Rect::from_xywh(left, y, line.width(), thin);
             let ink = self.paint(palette.hint, 1.0);
-            self.session
-                .fill_rect(&line.offset(origin.x, origin.y), ink);
+            if link.is_none_or(|title| titles.exist(title)) {
+                self.session.fill_rect(&line, ink);
+                continue;
+            }
+            for dot in 0..(line.width() / DOTS) as usize {
+                let x = snap(line.left + dot as f32 * DOTS);
+                self.session
+                    .fill_rect(&Rect::from_xywh(x, line.top, thin, thin), ink);
+            }
         }
         Ok(())
     }
@@ -395,9 +420,13 @@ impl Canvas<'_> {
         }
         if opacity > 0.0
             && app.notice().is_none()
-            && let Some((tag, count)) = app.tag_at_caret()
+            && let Some(target) = app.target_at_caret()
         {
-            let action = format!("{} with #{tag}", notes(count));
+            let action = match target {
+                Target::Tag(tag, count) => format!("{} with #{tag}", notes(count)),
+                Target::Note(title) => format!("Open {}", shorten(&title)),
+                Target::NoNote(title) => format!("Create {}", shorten(&title)),
+            };
             let keys = [("Ctrl Enter", action.as_str())];
             let end = self.keys(&keys, &format, palette, opacity, |_| Vector2 { x: 28.0, y });
             let keys = [("Ctrl K", "Find or create")];
@@ -438,7 +467,13 @@ impl Canvas<'_> {
         };
         self.session.draw_text(&label, font, &room, ink);
         if opacity > 0.0 && app.notice().is_none() {
-            let least = rect.right + 24.0;
+            let mut least = rect.right + 24.0;
+            if let Some(title) = app.previous_title() {
+                let title = shorten(&title);
+                let keys = [("Alt Left", title.as_str())];
+                let place = |_| Vector2 { x: least, y };
+                least = 24.0 + self.keys(&keys, &format, palette, opacity, place);
+            }
             let keys = [("Ctrl K", "Find or create")];
             self.keys(&keys, &format, palette, opacity, |width| Vector2 {
                 x: (size.x - 28.0 - width).max(least),
