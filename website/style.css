@@ -76,6 +76,8 @@ header p {
   box-shadow: var(--shadow);
 }
 
+.small { max-width: 504px; }
+
 section { margin-top: 48px; }
 
 .card {
