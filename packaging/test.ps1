@@ -51,6 +51,25 @@ if ($command -ne "`"$installed\minching.exe`" --tray") { throw "Windows would st
 $class = 'HKCU:\Software\Classes\Minching.md'
 $command = (Get-Item "$class\shell\open\command").GetValue('')
 if ($command -ne "`"$installed\minching.exe`" `"%1`"") { throw "A double click would start $command" }
+$version = (Get-Item "$installed\minching.exe").VersionInfo
+if ($version.FileDescription -ne 'Minching') { throw "The exe is called $($version.FileDescription)" }
+Add-Type -Namespace Native -Name Shell -MemberDefinition @'
+[DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
+public static extern int AssocQueryStringW(int flags, int what, string type, string extra, System.Text.StringBuilder text, ref uint size);
+'@
+# The name in "Open with". Windows may have kept the file name from an older version.
+$names = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache'
+foreach ($kept in $null, 'minching.exe') {
+    if ($kept) {
+        if (-not (Test-Path $names)) { New-Item $names -Force | Out-Null }
+        Set-ItemProperty $names "$installed\minching.exe.FriendlyAppName" $kept
+    }
+    $size = [uint32]260
+    $name = [System.Text.StringBuilder]::new(260)
+    $result = [Native.Shell]::AssocQueryStringW(0, 4, 'Minching.md', $null, $name, [ref]$size)
+    Write-Host "Open with shows: $name (kept: $kept, result $result)"
+    if ("$name" -ne 'Minching') { throw "Open with would show $name" }
+}
 Invoke-Setup "$installed\unins000.exe" $silent
 Wait-Until 'the exe is gone' { -not (Test-Path "$installed\minching.exe") }
 if ((Get-Item $run).Property -contains 'Minching') { throw 'Windows would still start Minching' }

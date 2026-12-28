@@ -85,7 +85,7 @@ pub fn set_window_icon(window: HWND) {
         let Ok(module) = GetModuleHandleW(None) else {
             return;
         };
-        // 1 is the icon's number in assets/minching.rc. The test binaries have no icon.
+        // 1 is the icon's number in build.rs. The test binaries have no icon.
         if let Ok(icon) = LoadIconW(Some(module.into()), PCWSTR(std::ptr::without_provenance(1))) {
             let big = WPARAM(ICON_BIG as usize);
             SendMessageW(window, WM_SETICON, Some(big), Some(LPARAM(icon.0 as isize)));
@@ -139,7 +139,11 @@ pub fn register_markdown() -> Result<()> {
     let command = format!("\"{exe}\" \"%1\"");
     let class = "Software\\Classes\\Minching.md";
     let open = format!("{class}\\shell\\open\\command");
-    if user_value(&open, "").as_deref() == Some(&*command) {
+    // Windows remembers the name of an exe that it has shown before, so the name is here as well.
+    let names = format!("{class}\\Application");
+    if user_value(&open, "").as_deref() == Some(&*command)
+        && user_value(&names, "ApplicationName").is_some()
+    {
         return Ok(());
     }
     let app = "Software\\Minching\\Capabilities";
@@ -147,6 +151,7 @@ pub fn register_markdown() -> Result<()> {
     let icon = format!("{exe},0");
     for (key, name, value) in [
         (class, "", "Markdown note"),
+        (&*names, "ApplicationName", "Minching"),
         (&*format!("{class}\\DefaultIcon"), "", &*icon),
         ("Software\\Classes\\.md\\OpenWithProgids", "Minching.md", ""),
         (app, "ApplicationName", "Minching"),
