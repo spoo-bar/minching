@@ -53,7 +53,6 @@ jobs:
             if [ "$commit" != "$(git rev-parse HEAD)" ] && git cat-file -e "$commit:Cargo.toml" 2>/dev/null; then
               printf 'Compared with %s\n\n' "$(git log -1 --format='%h%d %s' "$commit")" >> "$GITHUB_STEP_SUMMARY"
               echo "commit=$commit" >> "$GITHUB_OUTPUT"
-              # Another image can have another linker, which would make the comparison unfair.
               echo "key=baseline-$commit-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
               exit
             fi
