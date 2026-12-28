@@ -1,5 +1,5 @@
-use minching::autosave::{Autosaver, FileEvent};
-use minching::store;
+use minchu::autosave::{Autosaver, FileEvent};
+use minchu::store;
 use ropey::Rope;
 use std::env;
 use std::hash::{BuildHasher, RandomState};
@@ -11,8 +11,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const NOTES_DIR: &str = "MINCHING_CRASH_NOTES_DIR";
-const FIRST_VERSION: &str = "MINCHING_CRASH_FIRST_VERSION";
+const NOTES_DIR: &str = "MINCHU_CRASH_NOTES_DIR";
+const FIRST_VERSION: &str = "MINCHU_CRASH_FIRST_VERSION";
 
 /// When to kill, in milliseconds after typing began: at a random moment in each range. Most fall
 /// just after the first save starts, where a torn file would come from.

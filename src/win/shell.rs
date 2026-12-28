@@ -96,7 +96,7 @@ pub enum Command {
     TrayMenu,
     /// Opens the menu of the text at a point of the client area, or at the caret.
     TextMenu(Option<Vector2>),
-    /// Does what another start of Minching was for.
+    /// Does what another start of Minchu was for.
     Serve(Request),
     Close,
     /// Ends the app. Without `ask`, also when a note cannot be saved.
@@ -758,7 +758,7 @@ impl Shell {
             .fold(MOD_NOREPEAT, |all, (_, key)| all | key);
         if unsafe { RegisterHotKey(Some(self.hwnd), ID, held, keys.key.into()) }.is_err() {
             let notice = format!(
-                "Another app uses {}. Right-click the Minching icon beside the clock to choose \
+                "Another app uses {}. Right-click the Minchu icon beside the clock to choose \
                  other keys.",
                 keys.label()
             );
@@ -863,7 +863,7 @@ impl Shell {
     /// Shows the main window, wherever it is.
     fn come_forward(&self) {
         if !self.was_shown.get() {
-            // Minching started without a window, maybe long ago.
+            // Minchu started without a window, maybe long ago.
             let opened = self.places.borrow().open_note();
             if let Ok((note, folder)) = opened {
                 self.with(|app| app.open_note(&note, folder));
@@ -981,7 +981,7 @@ impl Shell {
         true
     }
 
-    /// Closes the window. Minching goes on running in the tray.
+    /// Closes the window. Minchu goes on running in the tray.
     fn close(&self) {
         if self.is_quick {
             return self.finish_quick_note(false);
@@ -1014,7 +1014,7 @@ impl Shell {
             None => "To quit, right-click this icon.".into(),
         };
         if let Some(tray) = &*self.tray.borrow() {
-            tray.tell("Minching is still running", &text);
+            tray.tell("Minchu is still running", &text);
         }
     }
 
@@ -1329,7 +1329,7 @@ impl Shell {
                 self.with(|app| app.flush());
                 self.take_file_events();
                 if !self.is_quick {
-                    // An installer ends Minching like this to replace its exe.
+                    // An installer ends Minchu like this to replace its exe.
                     self.queue(Command::Quit { ask: false });
                 }
             }

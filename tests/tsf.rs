@@ -1,6 +1,6 @@
 #![cfg(windows)]
 
-use minching::win::{Minching, Options};
+use minchu::win::{Minchu, Options};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::rc::Rc;
@@ -166,7 +166,7 @@ fn a_move_to_a_sharper_monitor_brings_no_title_bar() {
 }
 
 struct Editor {
-    app: Minching,
+    app: Minchu,
     terminated: Rc<Cell<bool>>,
     _folder: TempDir,
 }
@@ -180,9 +180,9 @@ impl Editor {
             notes_dir: Some(folder.path().into()),
             ..Options::default()
         };
-        let app = Minching::start(options)
-            .expect("Minching did not start")
-            .expect("another Minching uses the same folder");
+        let app = Minchu::start(options)
+            .expect("Minchu did not start")
+            .expect("another Minchu uses the same folder");
         let editor = Self {
             app,
             terminated: Rc::default(),
@@ -191,7 +191,7 @@ impl Editor {
         editor.run_main_loop();
         assert!(
             editor.app.text_input().is_some(),
-            "Minching did not connect to the Text Services Framework"
+            "Minchu did not connect to the Text Services Framework"
         );
         editor
     }

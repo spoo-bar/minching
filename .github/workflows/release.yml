@@ -50,7 +50,7 @@ jobs:
       - name: Publish the installer
         run: |
           gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --generate-notes
-          gh release upload "$TAG" dist/Minching-Setup.exe --clobber
+          gh release upload "$TAG" dist/Minchu-Setup.exe --clobber
       - name: Submit to winget
         if: env.WINGET_CREATE_GITHUB_TOKEN != ''
         run: |
@@ -58,4 +58,4 @@ jobs:
           ./wingetcreate.exe submit dist/winget
       - name: Push to Chocolatey
         if: env.CHOCOLATEY_API_KEY != ''
-        run: choco push "dist/minching.${TAG#v}.nupkg" --source https://push.chocolatey.org/ --api-key "$CHOCOLATEY_API_KEY"
+        run: choco push "dist/minchu.${TAG#v}.nupkg" --source https://push.chocolatey.org/ --api-key "$CHOCOLATEY_API_KEY"

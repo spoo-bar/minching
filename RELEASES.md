@@ -1,12 +1,12 @@
 # Releases
 
-Minching is published in the Microsoft Store, on winget and on Chocolatey.
+Minchu is published in the Microsoft Store, on winget and on Chocolatey.
 
 ## Publish a version
 
 1. Set the version in `Cargo.toml`, commit, and push a tag with the same number, such as `v0.2.0`.
-2. CI tests it, attaches `Minching-Setup.exe` to the GitHub release, and submits it to winget and Chocolatey. winget and Chocolatey download the installer from that release.
-3. For the Microsoft Store, download the `packages` artifact from that run and upload `Minching.msix` in Partner Center. The package version is one major number higher (`0.2.0` becomes `1.2.0.0`), because the Store rejects versions that start with 0.
+2. CI tests it, attaches `Minchu-Setup.exe` to the GitHub release, and submits it to winget and Chocolatey. winget and Chocolatey download the installer from that release.
+3. For the Microsoft Store, download the `packages` artifact from that run and upload `Minchu.msix` in Partner Center. The package version is one major number higher (`0.2.0` becomes `1.2.0.0`), because the Store rejects versions that start with 0.
 
 Both winget and Chocolatey review a submission before users can install it.
 

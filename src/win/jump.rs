@@ -47,7 +47,7 @@ pub struct JumpList {
 }
 
 impl JumpList {
-    /// `options` go before the arguments of every row, so that it finds this Minching.
+    /// `options` go before the arguments of every row, so that it finds this Minchu.
     pub fn new(options: String, trace: Option<Trace>) -> Self {
         Self {
             options,

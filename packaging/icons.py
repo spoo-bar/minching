@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def draw(size):
     # The stars, wings and antennae blur at small sizes, so those have a simpler drawing.
-    name = "minching-small.svg" if size <= 24 else "minching.svg"
+    name = "minchu-small.svg" if size <= 24 else "minchu.svg"
     svg = (ROOT / "assets" / name).read_text(encoding="utf-8")
     png = resvg_py.svg_to_bytes(svg_string=svg, width=size, height=size)
     return Image.open(BytesIO(bytes(png))).convert("RGBA")
@@ -21,7 +21,7 @@ def main():
     sizes = [16, 20, 24, 32, 40, 48, 64, 256]
     images = [draw(size) for size in sizes]
     images[-1].save(
-        ROOT / "assets/minching.ico",
+        ROOT / "assets/minchu.ico",
         sizes=[(size, size) for size in sizes],
         append_images=images[:-1],
     )

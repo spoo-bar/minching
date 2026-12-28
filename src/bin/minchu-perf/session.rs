@@ -49,7 +49,7 @@ impl Scratch {
         Self::with_notes(0)
     }
     pub fn with_notes(others: usize) -> Self {
-        let name = format!("minching-perf-{}-{others}", std::process::id());
+        let name = format!("minchu-perf-{}-{others}", std::process::id());
         let dir = std::env::temp_dir().join(name);
         Self { dir, others }
     }
@@ -186,7 +186,7 @@ impl<'a> Session<'a> {
             .map(|c| {
                 if unsafe { GetForegroundWindow() } != self.window {
                     return Err(
-                        "the Minching window lost the focus while keys were being typed. \
+                        "the Minchu window lost the focus while keys were being typed. \
                         Leave the computer alone until the measurement ends."
                             .into(),
                     );
@@ -216,13 +216,13 @@ impl<'a> Session<'a> {
         self.type_keys(text)
     }
 
-    /// Closes the window, so that Minching runs only in the tray.
+    /// Closes the window, so that Minchu runs only in the tray.
     pub fn close_to_tray(&self) -> Result<()> {
         unsafe { PostMessageW(Some(self.window), WM_CLOSE, WPARAM(0), LPARAM(0)) }?;
         let deadline = Instant::now() + PATIENCE;
         while unsafe { IsWindowVisible(self.window) }.as_bool() {
             if Instant::now() > deadline {
-                return Err("the Minching window did not close".into());
+                return Err("the Minchu window did not close".into());
             }
             thread::sleep(IDLE);
         }
@@ -285,7 +285,7 @@ impl<'a> Session<'a> {
                 Err(RecvTimeoutError::Disconnected) => return Err(ended("it was idle")),
             }
         }
-        Err(format!("Minching was still drawing after {PATIENCE:?}, so it is never idle").into())
+        Err(format!("Minchu was still drawing after {PATIENCE:?}, so it is never idle").into())
     }
 
     fn wait<T>(&self, awaited: &str, wanted: impl FnMut(Trace) -> Option<T>) -> Result<T> {
@@ -308,7 +308,7 @@ impl<'a> Session<'a> {
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    return Err(format!("Minching did not report {awaited} in {patience:?}").into());
+                    return Err(format!("Minchu did not report {awaited} in {patience:?}").into());
                 }
                 Err(RecvTimeoutError::Disconnected) => return Err(ended(awaited)),
             }
@@ -363,10 +363,8 @@ pub fn bring_to_front(window: HWND) -> Result<()> {
 }
 
 fn ended(awaited: &str) -> Box<dyn Error> {
-    format!(
-        "Minching ended before it reported {awaited}. If another Minching is open, close it first."
-    )
-    .into()
+    format!("Minchu ended before it reported {awaited}. If another Minchu is open, close it first.")
+        .into()
 }
 
 fn read_trace(output: ChildStdout) -> Receiver<Trace> {

@@ -1,4 +1,4 @@
-//! The icon beside the clock, which keeps Minching at hand while its window is closed.
+//! The icon beside the clock, which keeps Minchu at hand while its window is closed.
 
 use super::menu::Menu;
 use super::system;
@@ -39,7 +39,7 @@ impl Tray {
         let mut data = self.data(NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP);
         data.uCallbackMessage = WM_TRAY;
         data.hIcon = system::small_icon();
-        copy(&mut data.szTip, "Minching");
+        copy(&mut data.szTip, "Minchu");
         data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
         unsafe {
             Shell_NotifyIconW(NIM_ADD, &data).as_bool()
@@ -66,14 +66,14 @@ impl Tray {
     }
 
     /// Shows the menu at the mouse and waits for a choice. `starts_with_windows` is `None` where
-    /// Minching cannot change that.
+    /// Minchu cannot change that.
     pub fn ask(
         &self,
         keys: Option<Shortcut>,
         starts_with_windows: Option<bool>,
     ) -> Option<TrayChoice> {
         let mut menu = Menu::new().ok()?;
-        menu.add("Open Minching", Some(TrayChoice::Open), false);
+        menu.add("Open Minchu", Some(TrayChoice::Open), false);
         let quick = keys.map_or("Quick note".into(), |keys| {
             format!("Quick note\t{}", keys.label())
         });

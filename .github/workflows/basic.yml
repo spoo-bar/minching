@@ -40,7 +40,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     env:
-      MINCHING_SCREENSHOTS: ${{ github.workspace }}\screenshots
+      MINCHU_SCREENSHOTS: ${{ github.workspace }}\screenshots
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2

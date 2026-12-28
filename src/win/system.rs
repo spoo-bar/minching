@@ -110,10 +110,10 @@ pub fn small_icon() -> HICON {
     }
 }
 
-/// Lets Windows start Minching without a window when the user signs in, or stops that.
+/// Lets Windows start Minchu without a window when the user signs in, or stops that.
 pub fn start_with_windows(start: bool) -> Result<()> {
     const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-    const NAME: PCWSTR = w!("Minching");
+    const NAME: PCWSTR = w!("Minchu");
     unsafe {
         if !start {
             let result = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME);
@@ -133,12 +133,12 @@ pub fn start_with_windows(start: bool) -> Result<()> {
     }
 }
 
-/// Offers Minching for Markdown files. Which app a double click opens is for the user to choose.
-/// The uninstaller in packaging/installer/minching.iss removes all of this.
+/// Offers Minchu for Markdown files. Which app a double click opens is for the user to choose.
+/// The uninstaller in packaging/installer/minchu.iss removes all of this.
 pub fn register_markdown() -> Result<()> {
     let exe = std::env::current_exe()?.display().to_string();
     let command = format!("\"{exe}\" \"%1\"");
-    let class = "Software\\Classes\\Minching.md";
+    let class = "Software\\Classes\\Minchu.md";
     let open = format!("{class}\\shell\\open\\command");
     // Windows remembers the name of an exe that it has shown before, so the name is here as well.
     let names = format!("{class}\\Application");
@@ -147,22 +147,22 @@ pub fn register_markdown() -> Result<()> {
     {
         return Ok(());
     }
-    let app = "Software\\Minching\\Capabilities";
+    let app = "Software\\Minchu\\Capabilities";
     let types = format!("{app}\\FileAssociations");
     let icon = format!("{exe},0");
     for (key, name, value) in [
         (class, "", "Markdown note"),
-        (&*names, "ApplicationName", "Minching"),
+        (&*names, "ApplicationName", "Minchu"),
         (&*format!("{class}\\DefaultIcon"), "", &*icon),
-        ("Software\\Classes\\.md\\OpenWithProgids", "Minching.md", ""),
-        (app, "ApplicationName", "Minching"),
+        ("Software\\Classes\\.md\\OpenWithProgids", "Minchu.md", ""),
+        (app, "ApplicationName", "Minchu"),
         (
             app,
             "ApplicationDescription",
             "A calm, fast Markdown notes app",
         ),
-        (&*types, ".md", "Minching.md"),
-        ("Software\\RegisteredApplications", "Minching", app),
+        (&*types, ".md", "Minchu.md"),
+        ("Software\\RegisteredApplications", "Minchu", app),
         // Last, because it says that the rest is there.
         (&*open, "", &*command),
     ] {
@@ -224,7 +224,7 @@ fn set_user_value(key: &str, name: &str, value: &str) -> Result<()> {
     unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &key, &name, REG_SZ.0, data, size) }.ok()
 }
 
-/// What Minching is started for, by Windows or from the jump list.
+/// What Minchu is started for, by Windows or from the jump list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     File(PathBuf),
@@ -309,15 +309,15 @@ pub fn recycle(owner: HWND, path: &Path) -> Result<()> {
 
 pub fn confirm_close(owner: HWND, reason: &str) -> bool {
     let text = HSTRING::from(format!(
-        "Minching could not save your note: {reason}. Close anyway?"
+        "Minchu could not save your note: {reason}. Close anyway?"
     ));
     let style = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2;
-    unsafe { MessageBoxW(Some(owner), &text, w!("Minching"), style) == IDYES }
+    unsafe { MessageBoxW(Some(owner), &text, w!("Minchu"), style) == IDYES }
 }
 
 pub fn show_start_error(error: &Error) {
-    let text = HSTRING::from(format!("Minching could not start: {}", error.message()));
-    unsafe { MessageBoxW(None, &text, w!("Minching"), MB_OK | MB_ICONERROR) };
+    let text = HSTRING::from(format!("Minchu could not start: {}", error.message()));
+    unsafe { MessageBoxW(None, &text, w!("Minchu"), MB_OK | MB_ICONERROR) };
 }
 
 /// The day on the user's calendar.
@@ -448,10 +448,10 @@ pub fn paste_text(owner: HWND) -> Option<String> {
     }
 }
 
-/// Exists while any Minching runs, so that the uninstaller can wait for it to close.
-/// packaging/installer/minching.iss names it too.
+/// Exists while any Minchu runs, so that the uninstaller can wait for it to close.
+/// packaging/installer/minchu.iss names it too.
 pub fn mark_running() -> HANDLE {
-    unsafe { CreateMutexW(None, false, w!("Minching.Running")) }.unwrap_or_default()
+    unsafe { CreateMutexW(None, false, w!("Minchu.Running")) }.unwrap_or_default()
 }
 
 pub struct SingleInstance {
@@ -463,7 +463,7 @@ impl SingleInstance {
     fn name(state_dir: &Path) -> String {
         let mut hasher = DefaultHasher::new();
         state_dir.as_os_str().to_ascii_lowercase().hash(&mut hasher);
-        format!("Minching.{:016x}", hasher.finish())
+        format!("Minchu.{:016x}", hasher.finish())
     }
 
     /// Asks the process that uses this state folder to quit, if there is one.
@@ -477,7 +477,7 @@ impl SingleInstance {
         let name = HSTRING::from(Self::name(state_dir));
         unsafe {
             let mutex = CreateMutexW(None, false, &name);
-            // An elevated Minching denies access to its mutex, which also means that it runs.
+            // An elevated Minchu denies access to its mutex, which also means that it runs.
             let taken = GetLastError() == ERROR_ALREADY_EXISTS || mutex.is_err();
             let instance = Self {
                 name,
@@ -570,7 +570,7 @@ fn quit_message(name: &str) -> u32 {
     unsafe { RegisterWindowMessageW(&HSTRING::from(format!("{name}.Quit"))) }
 }
 
-/// Posts a message to every window. Only Minching knows what it means.
+/// Posts a message to every window. Only Minchu knows what it means.
 fn broadcast(message: u32) {
     let _ = unsafe { PostMessageW(Some(HWND_BROADCAST), message, WPARAM(0), LPARAM(0)) };
 }

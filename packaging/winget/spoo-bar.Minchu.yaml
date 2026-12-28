@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.10.0.schema.json
-PackageIdentifier: spoo-bar.Minching
+PackageIdentifier: spoo-bar.Minchu
 PackageVersion: @VERSION@
 DefaultLocale: en-US
 ManifestType: version
